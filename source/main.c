@@ -2949,6 +2949,7 @@ static void seqFireAt(int idx, unsigned clock, int early, float off0) {
 		for (int a = k; a < n && gSqNn < 16; a++) { int j = ord[a]; voiceOn(notes[j], vel); gSeqHits++; SqN* q = &gSqN[gSqNn++]; q->note = notes[j]; q->left = lens[j] + early; q->rel = 0; q->slide = sl2; q->thr = (lens[j] == 1 ? off0 : 0) + stepLenClk(clock + lens[j] - 1) * g; }
 		sqCompact(); gSlideOn = sl2; return;
 	}
+	if (!n) return;   // a rest under a held note: a slide carries on through it to the next notes (a recorded pad MORPH: its chord held over empty steps lost the slide)
 	for (int i = 0; i < gSqNn; i++) if (gSqN[i].slide) { sqRelease(&gSqN[i]); gSqN[i].left = 0; gSqN[i].slide = 0; }   // a slide into something else just ends
 	for (int j = 0; j < n; j++) {
 		for (int i = 0; i < gSqNn; i++) if (gSqN[i].note == notes[j] && !gSqN[i].rel) { sqRelease(&gSqN[i]); gSqN[i].left = 0; }   // the same pitch again: restrike
@@ -3798,7 +3799,7 @@ static void i_allinone(SPatch* p) { p->master = 0.72f;   // bass + chord + lead 
 	REVB(0.18f, RV_HALL); DLYS(0.12f, S8D, DL_PING); NOSTICK; }
 static const PresetDef PRESETS[NSTYLES - 1][MAXPRE] = {
 	{{"SUB FLOOR", b_subfloor}, {"303 ON 3RD AVE", b_303}, {"REESE CRATE", b_reese}, {"WOBBLE TIDE", b_wobble}, {"FM KNOCK", b_fmknock}, {"DIODE BUZZ", b_diode},
-	 {"SP-12 DROP", b_sp12}, {"CUMBIA BAJO", b_cumbia}, {"ROLLING NOTCH", b_dnb}, {"STICK GROWL", b_tiltgrowl}, {"UPRIGHT THUMB", b_upright}, {"CHIP BASS", b_chip}, {"DARK 808", b_dark808}, {"303 SCREAM", b_303scream}},
+	 {"DUSTY DROP", b_sp12}, {"CUMBIA BAJO", b_cumbia}, {"ROLLING NOTCH", b_dnb}, {"STICK GROWL", b_tiltgrowl}, {"UPRIGHT THUMB", b_upright}, {"CHIP BASS", b_chip}, {"DARK 808", b_dark808}, {"303 SCREAM", b_303scream}},
 	{{"GULF SYNC", l_gulfsync}, {"TALK BOX", l_talkbox}, {"WIDE UNISON", l_bigunison}, {"WHISTLE", l_whistle}, {"FOLD SCREAM", l_scream}, {"LADDER TAPE", l_moogtape},
 	 {"CHIP HERO", l_chiphero}, {"G-FUNK SINE", l_glidesine}, {"RINGER", l_ringer}, {"ACID SCREAM", l_acidscream}, {"PAD BENDER", l_bender},
 	 {"FLUTE", l_flute}, {"STICK THEREMIN", l_theremin}, {"XY SCULPT", l_xysculpt}, {"SCOOP LEAD", l_busyboy}},
