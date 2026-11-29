@@ -157,7 +157,12 @@ static void SCRIPT(int fr) {
 		if (!stepHasNote(10, 67)) fail("live rec: a late note should land on the next 16th");
 		liveRecToggle(); if (gLiveRec) fail("live rec: REC again should stop");
 		gSeqMode = 0; seqStop(); gBPM = 120;
-	  } }
+	  }
+	  // REC while it plays: recording at once, no count-in, the loop keeps going
+	  if (fr == 482) { gPreroll = 1; gSeqMode = 1; }
+	  if (fr == 485) { if (!gSeqPlaying) fail("live rec: the sequence should be playing"); liveRecToggle(); if (!gLiveRec || gPreFor) fail("live rec: REC while playing should record at once (%d %d)", gLiveRec, gPreFor); }
+	  if (fr == 487) { if (!gSeqPlaying || gSeqMode != 1) fail("live rec: REC while playing shouldn't stop the sequence"); liveRecToggle(); gSeqMode = 0; seqStop(); gBPM = 120; }
+	  }
 	// TAP REC: knocks (the mic) while live REC; REC QUANT 8TH and OFF
 	{ static int stage = 0; static unsigned kClock = 0;
 	  #define KNOCK(a) do { s16* m_ = (s16*)gMicBuf; u32 N_ = gMicSize / 2; for (int i_ = 0; i_ < 300; i_++) m_[N_ - 1 - i_] = (s16)((a) * 32767); } while (0)

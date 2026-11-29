@@ -8395,6 +8395,11 @@ static void liveRecGo(void) {
 	gLiveRec = 1; gLvN = 0; seqStop(); gSongPos = 0; gSeqMode = 1;
 	say("LIVE REC: PLAY THE KEYS (ANY PAGE) OR MIDI");
 }
+static void liveRecNow(void) {   // REC while the sequence plays: recording from this step, no count-in, the loop keeps going
+	undoMark(); if (gSeqBase < 0) gSeqBase = gridNote(0);
+	gLiveRec = 1; gLvN = 0; gPreFor = 0;
+	say("LIVE REC: PLAY THE KEYS (ANY PAGE) OR MIDI");
+}
 static void liveRecStop(void) { liveUp(); gLiveRec = 0; if (gPreFor >= 2) gPreFor = 0; patStore(); say("LIVE REC OFF"); }
 static void prerollStart(int what) {   // what: 1 tape, 2 live sequencer
 	if (gPreroll == 3 && what == 2) { gSeqMode = 0; seqStop(); gPreFor = 3; say("REC: WAITING FOR THE FIRST NOTE"); return; }   // ON NOTE
@@ -8429,7 +8434,7 @@ static void micTempoTick(float dt) {   // main thread, 60 times a second: each k
 	if (pk > 0.2f && pk > gMicTempoLvl * 2.5f + 0.05f) { tapTempo(); gMicTempoHold = 0.15f; gMicTempoT = 3; gVisBeat = 1; }   // a hit: it keeps listening 3 s more
 	gMicTempoLvl += (pk - gMicTempoLvl) * 0.2f;
 }
-static void liveRecToggle(void) { if (gLiveRec || gPreFor >= 2) liveRecStop(); else prerollStart(2); }
+static void liveRecToggle(void) { if (gLiveRec || gPreFor >= 2) liveRecStop(); else if (gSeqMode == 1 && gSeqPlaying) liveRecNow(); else prerollStart(2); }
 static void recOnNote(void) { if (gPreFor == 3) { gPreFor = 0; liveRecGo(); gRecFirst = 1; } }   // ON NOTE: this note starts the transport and the take
 static void prerollTick(float dt) {   // main loop, voice lock held
 	if (gPreFor == 3) return;   // ON NOTE: the first note starts it (recOnNote)
