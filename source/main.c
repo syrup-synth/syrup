@@ -2589,11 +2589,11 @@ static void csRampTick(void) {   // audio tick, voice lock held: SUB layers on t
 		if (gCsRamp[c] == 2) {   // not started yet: start it at its level now (the wave begins at 0)
 			if (gCsOwner[c] == -3) { gCsOwner[c] = -1; gCsRamp[c] = 0; continue; }
 			if (gCsTgt[c][0] + gCsTgt[c][1] < 1e-4f) continue;
-			gCsCur[c][0] = gCsTgt[c][0]; gCsCur[c][1] = gCsTgt[c][1]; gCsRamp[c] = 1;
+			gCsCur[c][0] = gCsCur[c][1] = 0; gCsRamp[c] = 1;   // from silence, the ramp brings it up (~25 ms): starting at full level clicked on the 2DS (EURO BASS: SUB 0 cured it)
 			{ float l = gCsCur[c][0], r = gCsCur[c][1]; u32 vol = (u32)(l * 0x8000) | ((u32)(r * 0x8000) << 16); CSND_SetVol(c, gThruOn ? 0 : csMono(vol), csSend(l, r)); }
 			CSND_SetPlayState(c, 1); any = 1; continue;
 		}
-		for (int k = 0; k < 2; k++) { float d = gCsTgt[c][k] - gCsCur[c][k]; if (d > 1e-4f || d < -1e-4f) { float dn = gCsOwner[c] == -3 ? 0.015f : 0.05f; gCsCur[c][k] += d > 0.015f ? 0.015f : d < -dn ? -dn : d; moved = 1;   /* a straight line, at most 1.5% a tick: a chip volume step is instant, so a big one is a click */ } }
+		for (int k = 0; k < 2; k++) { float d = gCsTgt[c][k] - gCsCur[c][k]; if (d > 1e-4f || d < -1e-4f) { float dn = gCsOwner[c] == -3 ? 0.015f : 0.05f, up = gCsCur[c][k] < 0.3f ? 0.07f : 0.015f; gCsCur[c][k] += d > up ? up : d < -dn ? -dn : d; moved = 1;   /* a straight line, at most 1.5% a tick: a chip volume step is instant, so a big one is a click */ } }
 		if (gCsOwner[c] == -3 && gCsCur[c][0] < 0.004f && gCsCur[c][1] < 0.004f) { CSND_SetPlayState(c, 0); gCsOwner[c] = -1; gCsRamp[c] = 0; any = 1; continue; }   // faded: now it stops
 		if (moved) { float l = gCsCur[c][0], r = gCsCur[c][1]; u32 vol = (u32)(l * 0x8000) | ((u32)(r * 0x8000) << 16); CSND_SetVol(c, gThruOn ? 0 : csMono(vol), csSend(l, r)); any = 1; }
 	}
@@ -8419,7 +8419,8 @@ static int gTapeLast = -1;   // the track recorded last: GRAIN SOURCE TAPE and T
 static const char* TLEN_NAMES[NTLEN] = {"1/8 BAR", "1/4 BAR", "1/2 BAR", "1 BAR", "2 BARS", "4 BARS", "8 BARS", "16 BARS", "32 BARS", "64 BARS", "SONG"};
 static const int TLEN_STEPS[TL_SONG] = {2, 4, 8, 16, 32, 64, 128, 256, 512, 1024};   // down to an 1/8-bar loop
 static int tapeHasAny(void) { for (int i = 0; i < NTRK; i++) if (gTpHave[i]) return 1; return 0; }
-static int tapeReserved(int c) { if (!gTapePlay) return 0; for (int i = 0; i < NTRK * 2; i++) if (gTapeCh[i] == c) return 1; return 0; }
+static int gTsqAlt[NTRK * 2] = {-1, -1, -1, -1, -1, -1, -1, -1}, gTsqUse[NTRK];   // TAPE SEQ: a second pair per sample track, so a hit lets the last one ring on
+static int tapeReserved(int c) { if (!gTapePlay) return 0; for (int i = 0; i < NTRK * 2; i++) if (gTapeCh[i] == c || gTsqAlt[i] == c) return 1; return 0; }
 static void tapeStartPlay(int except);
 #define TAPE_LAT (160 * 2)   // samples between a frame being made and the capture seeing it
 static int gTapeAlign;   // TAPE ALIGN, ms: + moves new takes earlier, - later (fine trim if they sit late / early on hardware)
@@ -8460,8 +8461,8 @@ static void tapeVol(int t) {
 	CSND_SetVol(gTapeCh[t * 2], csMono(l), 0); CSND_SetVol(gTapeCh[t * 2 + 1], csMono(l << 16), 0); csndExecCmds(false);
 }
 static void tapeStopPlay(void) {
-	if (gCsndOK) { for (int i = 0; i < NTRK * 2; i++) if (gTapeCh[i] >= 0) CSND_SetPlayState(gTapeCh[i], 0); csndExecCmds(false); }
-	gTapePlay = 0;
+	if (gCsndOK) { for (int i = 0; i < NTRK * 2; i++) { if (gTapeCh[i] >= 0) CSND_SetPlayState(gTapeCh[i], 0); if (gTsqAlt[i] >= 0) CSND_SetPlayState(gTsqAlt[i], 0); } csndExecCmds(false); }
+	gTapePlay = 0; for (int i = 0; i < NTRK * 2; i++) gTsqAlt[i] = -1;
 }
 // TAPE SEQUENCER: the tape tracks as samples. A row per track, 16 steps on the sequencer's 16ths; a hit plays the track from
 // its top, once (the next hit on that row cuts it). A track with any hits is a sample: it no longer loops with the tape
@@ -8470,10 +8471,12 @@ static u8 gTsq[NTRK][TSQ_N]; static int gTsqSaveDue = 0, gTsqBars = 1, gTsqPg = 
 static int tsqUsed(int t) { for (int i = 0; i < TSQ_N; i++) if (gTsq[t][i]) return 1; return 0; }
 static float gTsqPend[NTRK];   // a hit waiting a tick: the channel was stopped first (a stop and a start in one batch lost the start
                                 // on a channel still finishing: a 1-bar take hit every bar played every OTHER bar)
+static const int* tsqPair(int t) { return gTsqUse[t] && gTsqAlt[t * 2 + 1] >= 0 ? &gTsqAlt[t * 2] : &gTapeCh[t * 2]; }
 static void tsqStart(int t, float vel) {
 	u32 l = (u32)(gTpLevel[t] * TAPE_GAIN * vel * 0x8000); if (l > 0xFFFF) l = 0xFFFF;
+	const int* P = tsqPair(t);
 	for (int k = 0; k < 2; k++) {
-		int c = gTapeCh[t * 2 + k]; float sp = TSPD[gTpSpd[t]];
+		int c = P[k]; float sp = TSPD[gTpSpd[t]];
 		u32 flags = SOUND_FORMAT_ADPCM | SOUND_ONE_SHOT | SOUND_LINEAR_INTERP | SOUND_ENABLE | SOUND_CHANNEL(c) | (CSND_TIMER((int)lroundf(32728 * sp)) << 16);
 		CSND_SetAdpcmState(c, 0, 0, 0); CSND_SetAdpcmState(c, 1, 0, 0); CSND_SetAdpcmReload(c, false);
 		CSND_SetChnRegs(flags, osConvertVirtToPhys(gTp[t][k]), osConvertVirtToPhys(gTp[t][k]), gTapeLen / 2, csMono(k ? l << 16 : l), 0);
@@ -8482,7 +8485,8 @@ static void tsqStart(int t, float vel) {
 static void tsqHit(int t, float vel) {   // audio thread (voice lock held), or a tap: stop now, start on the next tick (~5 ms)
 	if (!gCsndOK || !gTapePlay || !gTpHave[t] || gTapeCh[t * 2 + 1] < 0) return;
 	if (gTpMute[t] || (gSoloAny() && !gPartSolo[4 + t])) return;
-	for (int k = 0; k < 2; k++) CSND_SetPlayState(gTapeCh[t * 2 + k], 0);
+	gTsqUse[t] ^= 1; const int* P = tsqPair(t);   // the other pair: the hit before rings on (it used to be cut off - the loop's first hit cut the last one)
+	for (int k = 0; k < 2; k++) CSND_SetPlayState(P[k], 0);
 	gTsqPend[t] = vel;
 }
 static void tsqTick(void) {   // audio thread: the hits waiting, then a new 16th of the transport
@@ -8501,7 +8505,10 @@ static void tapeStartPlay(int except) {   // every track on tape (but the one re
 	for (int t = 0; t < NTRK; t++) {
 		if (!gTpHave[t] || t == except) continue;
 		if (gTapeCh[t * 2 + 1] < 0) { short_ = 1; continue; }
-		if (tsqUsed(t)) continue;   // a sample (TAPE SEQ): its channels wait for its hits
+		if (tsqUsed(t)) {   // a sample (TAPE SEQ): its channels wait for its hits; a second pair if there's room
+			for (int k = 0; k < 2; k++) { gTsqAlt[t * 2 + k] = -1; for (int c = NCS - 1; c >= 0; c--) if (csUsable(c)) { int mine = 0; for (int j = 0; j < NTRK * 2; j++) if (gTapeCh[j] == c) mine = 1; if (!mine) { gTsqAlt[t * 2 + k] = c; break; } } }
+			if (gTsqAlt[t * 2 + 1] < 0) gTsqAlt[t * 2] = -1;
+			continue; }
 		u32 l = gTpMute[t] || (gSoloAny() && !gPartSolo[4 + t]) ? 0 : (u32)(gTpLevel[t] * TAPE_GAIN * 0x8000);
 		for (int k = 0; k < 2; k++) {
 			int c = gTapeCh[t * 2 + k]; stealCh(BK_CSND, c);   // (now, not a SUB fade-out: the fade would stop the tape and pull its volume to 0 - MUTE never came back)
@@ -13618,6 +13625,34 @@ int main(void) {
 		}
 		if (gN3 > 0 && (kDown & KEY_ZL)) { liveRecToggle(); topDirty = botDirty = 1; }   // ZL: live REC (with the count-in)
 		static int tabWant = -1;   // DEVICE, web: a tap on the top's tabs (0 PATCH, 1-8 OSC..MIX, 9 VIS, 10 HW)
+		if ((kDown & (KEY_L | KEY_R)) && tabWant < 0) {   // L / R: every page in a row - each part and each of its own pages, in the order the tabs show them
+			int d = (kDown & KEY_R) ? 1 : -1; kDown &= ~(KEY_L | KEY_R);
+			static const signed char SK[] = {0, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 3, 4, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 7, 8, 9, 10}, SV[] = {0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 4, 0, 0, 1, 2, 3, 4, 0, 1, 2, 3, 4, 0, 0, 0, 0};
+			const int NS = (int)sizeof SK;
+			int ck, cv = 0;   // where we are
+			if (gMixOn) ck = 8; else if (gPads) ck = 7; else if (page == 0) ck = 0; else if (page >= 1 && page <= 3) { ck = 1; cv = page; } else if (page == 4) { ck = 2; cv = gPnlSub[1] & 3; }
+			else if (page == 5) { ck = 3; cv = gModView; } else if (page == 6) ck = 4; else if (page == 10) { ck = 5; cv = gPnlSub[2] % 5; }
+			else if (page == 7 || page == 11) { ck = 6; cv = page == 11 || gPatView == 3 ? 1 : gPatView == 1 ? 2 : gPatView == 2 ? 3 : gPatView == 4 ? 4 : 0; } else if (page == 8) ck = 9; else ck = 10;
+			int at = 0; for (int i = 0; i < NS; i++) if (SK[i] == ck && SV[i] == cv) { at = i; break; }
+			at = (at + d + NS) % NS; int k = SK[at], v = SV[at];
+			gPads = k == 7; gMixOn = k == 8; gStepEd = -1; gDgEd = 0;
+			static const char* FS[4] = {"FILTER", "ENV 1", "ENV 2", "ENV 3+4"}, * MV[5] = {"MATRIX", "LFO 1+2", "LFO 3", "LFO 4", "MOTION"}, * SQ[5] = {"PIANO ROLL", "DRUMS", "SONG", "TAPE", "TAPE SEQ"};
+			const char* nm = "";
+			switch (k) {
+			case 0: page = 0; nm = "PATCH"; break;
+			case 1: page = v; nm = PAGE_NAMES[v]; break;
+			case 2: page = 4; gPnlSub[1] = v; nm = FS[v]; break;
+			case 3: page = 5; gModView = v; gMxDrag = -1; gMxPick = -1; gLfPick = -1; nm = MV[v]; break;
+			case 4: page = 6; nm = "VOICE"; break;
+			case 5: page = 10; gPnlSub[2] = v; nm = PNL_FX[v].tab; break;
+			case 6: { static const int PV[5] = {0, 3, 1, 2, 4}; page = 7; gPatView = PV[v]; nm = SQ[v]; } break;
+			case 7: gPadSel = -1; if (page == 7 || page == 11) page = 1; if (!latch) playSet(NULL, 0, 0.8f); nm = "PADS"; break;
+			case 8: nm = "MIX"; break;
+			case 9: page = 8; nm = "VISUALIZER"; break;
+			default: page = 9; nm = "HARDWARE"; break;
+			}
+			say(nm); topDirty = botDirty = 1;
+		}
 		if ((kDown & (KEY_L | KEY_R)) || tabWant >= 0) {   // shoulders: the bottom screen's tabs, left / right (OSC FILT MOD VOICE FX SEQ PADS); octaves are the OCT buttons
 			int d = (kDown & KEY_R) ? 1 : -1, cur = gMixOn ? 7 : gPads ? 6 : chipOfPage(page), b = cur < 0 ? (d > 0 ? 0 : NCHIP - 1) : (cur + d + NCHIP) % NCHIP;
 			{   // L / R step through every part of the device, in the order the top's tabs show them: PATCH, OSC ... MIX, VIS, HW (both CONTROLS modes; a part's own pages: SELECT + LEFT / RIGHT)
