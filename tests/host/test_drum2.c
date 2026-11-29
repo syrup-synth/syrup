@@ -84,7 +84,7 @@ static void SCRIPT(int fr) {
 	if (fr == 2092 || fr == 2093) HD |= KEY_B;
 	if (fr == 2095 && gStepEd >= 0) fail("PAD: B should close the step editor");
 	// SEQ's DRUM button: asks for the DRUMS page (its settings on top, the drum sequencer below)
-	if (fr == 2097) { gPageWant = -1; gridButtons(4 * 320 / GRID_BTNS + 5); if (gPageWant != 11) fail("SEQ DRUM: the button should bring up the DRUMS page (%d)", gPageWant); }
+	if (fr == 2097) { gridButtons(4 * 320 / GRID_BTNS + 5); if (gDd.n != NCHORD) fail("SEQ CHRD: the button should open the ROLL CHORD list (%d)", gDd.n); ddTouch(5, 5); }
 	// VELOCITY: drag a lit step down = softer (the step stays on); on the piano roll a note dragged down too
 	if (fr == 2105) { gDrumOnB = 0; only(1, 2, 0, 0); gMyDrum[1][2] = 230; gDgShift = 0; int cx = DG_LX + (int)(2.5f * (320 - DG_LX - 2) / 16.0f), cy = DG_TOP + DG_RH + 5;
 		drumGridTouch(cx, cy, 1); drumGridTouch(cx, cy + 20, 0); drumGridTouch(cx, cy + 40, 0); drumGridRelease();

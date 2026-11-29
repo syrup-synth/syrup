@@ -5638,9 +5638,9 @@ static void drawGrid(void) {
 	char pb[8]; snprintf(pb, sizeof(pb), "SONG");   // the patterns + song view (LOOP / SONG, the chain)
 	char rb[8]; if (gPreFor == 3) snprintf(rb, sizeof(rb), "WAIT"); else if (gPreFor == 2) snprintf(rb, sizeof(rb), "IN %d", (int)(gPreBeats - gPreDone) + 1); else snprintf(rb, sizeof(rb), "REC");
 	int nd = nudgeArmed();
-	const char* B[GRID_BTNS] = {gSeqMode == 1 ? "STOP" : "PLAY", pb, nd ? "<NDG" : "<LEN", nd ? "NDG>" : "LEN>", gPatView == 3 ? "NOTE" : "DRUM", "TAPE", "RIFF", rb};   // (octaves: L / R, or drag the keys)
+	const char* B[GRID_BTNS] = {gSeqMode == 1 ? "STOP" : "PLAY", pb, nd ? "<NDG" : "<LEN", nd ? "NDG>" : "LEN>", "CHRD", "TAPE", "RIFF", rb};   // CHRD: the ROLL CHORD list (a tap on the roll writes that chord)   // (octaves: L / R, or drag the keys)
 	for (int i = 0; i < GRID_BTNS; i++) {
-		int x = i * 320 / GRID_BTNS, lit = (i == 0 && gSeqMode == 1) || (i == 1 && gPatView == 1) || (i == 4 && gPatView == 3) || (i == 5 && gPatView == 2) || i == 6 || (i == 7 && (gLiveRec || gPreFor >= 2));
+		int x = i * 320 / GRID_BTNS, lit = (i == 0 && gSeqMode == 1) || (i == 1 && gPatView == 1) || (i == 4 && gRollChord > 0) || (i == 5 && gPatView == 2) || i == 6 || (i == 7 && (gLiveRec || gPreFor >= 2));
 		rectP(x + 2, XY_Y, 320 / GRID_BTNS - 4, 14, i == 7 && (gLiveRec || gPreFor >= 2) ? TH->warn : lit ? TH->keyOn : TH->tab);
 		const u8* tc = lit ? TH->ink : TH->tabTxt;
 		text(x + 160 / GRID_BTNS - (int)strlen(B[i]) * 4, XY_Y + 3, B[i], 1, tc[0], tc[1], tc[2]);
@@ -6041,7 +6041,7 @@ static void gridButtons(int x) {
 	if ((b == 2 || b == 3) && nudgeArmed()) { nudgeDo(b == 2 ? -1 : 1); return; }   // NUDGE: the picked note a step earlier / later
 	if (b == 2 && gSeqLen > 1) gSeqLen--;
 	if (b == 3 && gSeqLen < NSTEP) gSeqLen++;
-	if (b == 4) { gPatView = 0; gStepEd = -1; gDgEd = 0; gPageWant = 11; }   // DRUM: the DRUMS page (its settings on top, the same drum sequencer below)
+	if (b == 4) { ddOpen("ROLL CHORD (A TAP WRITES IT)", &gRollChord, NCHORD, CHORD_NAMES, NULL); return; }   // CHRD (DRUMS: tap SEQ again, or SELECT + < >)
 	if (b == 5) { gPatView = gPatView == 2 ? 0 : 2; gStepEd = -1; gDgEd = 0; }   // TAPE
 	if (b == 6) { undoMark(); int base = riffBase(); acidGen(); gPatView = 0; gStepEd = -1; gRollLow = base; say("RIFF: IN THE ROLL'S OCTAVE - TAP AGAIN FOR A NEW ONE"); }
 }
@@ -12219,6 +12219,13 @@ static int nudgeDo(int dir) {   // the picked note / chord / bass hit one step e
 		gBsSel = t; say(dir < 0 ? "BASS <" : "BASS >"); return 1;
 	}
 	Step* sp = &gSeq[gNdSt]; int k = 0; for (; k < sp->n; k++) if (sp->note[k] == gNdNt) break;
+	{ int nd = sp->nudge + dir * 4;   // FINE: 4 % of a step a press (it used to jump a whole step); past half a step it crosses into the next one
+	  if (nd >= -50 && nd <= 50) { sp->nudge = (s8)nd; char m[32]; snprintf(m, sizeof m, "NUDGE %+d%% OF A STEP", nd); say(m); return 1; }
+	  int t = gNdSt + dir; if (t < 0 || t >= NSTEP || gSeq[t].n >= 4) return 0;
+	  int L = noteLen(sp, k); u8 vel = sp->vel, fl = sp->fl;
+	  stepSetNote(gNdSt, gNdNt, 0); if (!sp->n) sp->nudge = 0; int was = gSeq[t].n; stepSetNote(t, gNdNt, 1); stepSetLen(t, gNdNt, L); if (!was) { gSeq[t].vel = vel; gSeq[t].fl = fl; }
+	  gSeq[t].nudge = (s8)(nd - dir * 100); gNdSt = t; if (t < RP0 || t >= RP0 + ROLL_VIEW) gRollPg = t / ROLL_VIEW;
+	  char m[32]; snprintf(m, sizeof m, "NUDGE %+d%% (STEP %d)", gSeq[t].nudge, t + 1); say(m); return 1; }
 	int t = gNdSt + dir, L = noteLen(sp, k); u8 vel = sp->vel, fl = sp->fl; if (t < 0 || t >= NSTEP || gSeq[t].n >= 4) return 0;
 	stepSetNote(gNdSt, gNdNt, 0); int was = gSeq[t].n; stepSetNote(t, gNdNt, 1); stepSetLen(t, gNdNt, L); if (!was) { gSeq[t].vel = vel; gSeq[t].fl = fl; }
 	gNdSt = t; if (t < RP0 || t >= RP0 + ROLL_VIEW) gRollPg = t / ROLL_VIEW; say(dir < 0 ? "NUDGE <" : "NUDGE >"); return 1;
@@ -13424,7 +13431,7 @@ int main(void) {
 				if (kDown & KEY_L) { selCombo = 1; int r = histStep(1); say(r == 1 ? "UNDO: PATTERN" : r == 2 ? "UNDO: PATCH EDIT" : r == 3 ? "UNDO: DRUMS" : "NOTHING TO UNDO"); topDirty = botDirty = 1; }
 				if (kDown & KEY_R) { selCombo = 1; int r = histStep(0); say(r == 1 ? "REDO: PATTERN" : r == 2 ? "REDO: PATCH EDIT" : r == 3 ? "REDO: DRUMS" : "NOTHING TO REDO"); topDirty = botDirty = 1; }
 				if (kDown & KEY_DDOWN) { selCombo = 1; startAct = 2; }   // PANIC, below
-				if ((kDown & (KEY_DLEFT | KEY_DRIGHT)) && gQuickBar < 0 && qBar < 0 && qHold < 0 && !gPads && !gMixOn) {   // SELECT + LEFT / RIGHT: this part's own pages (OSC A > B > SUB, FILTER > ENV 1..., MATRIX > LFOs > MOTION, the FX blocks, ROLL > DRUMS > SONG > TAPE > TAPE SEQ)
+				if ((kDown & (KEY_DLEFT | KEY_DRIGHT)) && gQuickBar < 0 && qBar < 0 && qHold < 0 && !gPads && !gMixOn && !(page == 7 && nudgeArmed())) {   // SELECT + LEFT / RIGHT: this part's own pages (on the roll with a note picked: NUDGE) (OSC A > B > SUB, FILTER > ENV 1..., MATRIX > LFOs > MOTION, the FX blocks, ROLL > DRUMS > SONG > TAPE > TAPE SEQ)
 					int d = (kDown & KEY_DRIGHT) ? 1 : -1; const char* nm = NULL; selCombo = 1;
 					static const char* FS[4] = {"FILTER", "ENV 1", "ENV 2", "ENV 3+4"}, * MV[5] = {"MATRIX", "LFO 1+2", "LFO 3", "LFO 4", "MOTION"}, * SV[5] = {"PIANO ROLL", "DRUMS", "SONG", "TAPE", "TAPE SEQ"};
 					if (page >= 1 && page <= 3) { page = 1 + (page - 1 + d + 3) % 3; nm = PAGE_NAMES[page]; }
