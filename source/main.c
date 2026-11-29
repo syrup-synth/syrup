@@ -4125,10 +4125,11 @@ static int browseStep(int ds, int dp, int fresh) {   // returns 1 when the sound
 }
 // START: a quick menu over the top screen (no more quitting by accident)
 static int gStartMenu = 0, gStartSel = 0;
-#define NSTART 11
-static const char* START_NAMES[NSTART] = {"SAVE PATCH", "BROWSER", "PANIC", "HELP", "THEME", "MIDI LEARN", "SAVE SESSION", "LOAD SESSION", "NEW SESSION", "LINK PHONE", "QUIT"};
+#define NSTART 12
+static const char* START_NAMES[NSTART] = {"SAVE PATCH", "BROWSER", "PANIC", "HELP", "THEME", "MIDI LEARN", "SAVE SESSION", "LOAD SESSION", "NEW SESSION", "LINK PHONE", "GET SYRUP (QR CODE)", "QUIT"};
 #define START_LINK 9
-#define START_QUIT 10
+#define START_GET 10   // GET SYRUP: a QR code to put Syrup on another 3DS (FBI) or open it in a browser
+#define START_QUIT 11
 static int gPhoneLink = 0;   // LINK PHONE: a QR code on the bottom screen - the phone's camera opens Syrup's phone pages (1 REMOTE: the controller pages; 2 2ND UNIT: a whole Syrup on the 3DS's clock)
 static void browseSave(void) {
 	int slot = (gStyle == NSTYLES - 1 && gPreset < NUSER) ? gPreset : -1;
@@ -6783,12 +6784,12 @@ static const float ENV_SEGW[5] = {64, 34, 64, 34, 80};   // A, H, D, sustain hol
 static const float ENV_MAXT[5] = {4, 2, 4, 0, 5};
 static void drawStartMenu(void) {
 	fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL); fbW = 400;
-	int mw = 200, mh = NSTART * 17 + 44, mx = 200 - mw / 2, my = 120 - mh / 2;
+	int mw = 200, mh = NSTART * 15 + 44, mx = 200 - mw / 2, my = 120 - mh / 2;
 	rect(mx, my, mw, mh, RGB3(TH->bg)); outline(mx, my, mw, mh, RGB3(TH->line)); outline(mx + 2, my + 2, mw - 4, mh - 4, RGB3(TH->grid));
 	text(200 - 5 * 8, my + 8, "MENU", 2, RGB3(TH->val));
 	for (int i = 0; i < NSTART; i++) {
-		int y = my + 30 + i * 17, on = i == gStartSel;
-		if (on) rect(mx + 10, y - 3, mw - 20, 16, RGB3(TH->keyOn));
+		int y = my + 30 + i * 15, on = i == gStartSel;
+		if (on) rect(mx + 10, y - 3, mw - 20, 14, RGB3(TH->keyOn));
 		const u8* c = on ? TH->ink : TH->txt;
 		char nm[32]; if (i == 4) snprintf(nm, sizeof(nm), "< THEME: %s >", THEME_NAMES[gTheme]); else snprintf(nm, sizeof(nm), "%s", START_NAMES[i]);   // THEME shows which, < > / L R change it
 		text(200 - (int)strlen(nm) * 4, y + 1, nm, 1, c[0], c[1], c[2]);
@@ -8120,8 +8121,25 @@ static void micRecStart(void) { if (!gMicOK) { say("MIC NOT AVAILABLE"); return;
 // WEB UPLOAD: the Wi-Fi server (the one WI-FI MIDI runs) also takes files at /files
 static void kitScanDirs(void); static void netMidiChanged(void); static int gMidiNet; static char gNetAddr[32]; static volatile int gWebUpDone, gWebUpN; static char gWebUpKit[40];
 #include "lib/qrcodegen.inc"   // Project Nayuki's QR Code generator (MIT): the LINK PHONE screen
+static void drawGetSyrup(void) {   // GET SYRUP: 3DS (FBI scans it and installs the newest syrup.cia) or BROWSER (the web version)
+	rectP(0, 0, 320, 240, TH->bg);
+	text(6, 6, "GET SYRUP", 1, RGB3(TH->val));
+	for (int k = 0; k < 2; k++) { int on = gPhoneLink == k + 3, x = 96 + k * 82; rectP(x, 2, 78, 16, on ? TH->val : TH->keyOn); text(x + 39 - (k ? 7 : 3) * 4, 6, k ? "BROWSER" : "3DS", 1, RGB3(on ? TH->bg : TH->ink)); }
+	rectP(262, 2, 54, 16, TH->keyOn); text(267, 6, "CLOSE", 1, RGB3(TH->ink));
+	static uint8_t qr[qrcodegen_BUFFER_LEN_FOR_VERSION(6)], tmp[qrcodegen_BUFFER_LEN_FOR_VERSION(6)]; static int made = 0, ok = 0;
+	const char* url = gPhoneLink == 3 ? "https://github.com/syrup-synth/syrup/releases/latest/download/syrup.cia" : "https://syrup-synth.github.io/syrup/";
+	if (made != gPhoneLink) { made = gPhoneLink; ok = qrcodegen_encodeText(url, tmp, qr, qrcodegen_Ecc_LOW, 1, 6, qrcodegen_Mask_AUTO, true); }
+	if (ok) {
+		int n = qrcodegen_getSize(qr), sc = 176 / (n + 8), w = (n + 8) * sc, x0 = 160 - w / 2, y0 = 24;
+		rect(x0, y0, w, w, 255, 255, 255);
+		for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) if (qrcodegen_getModule(qr, x, y)) rect(x0 + (x + 4) * sc, y0 + (y + 4) * sc, sc, sc, 0, 0, 0);
+	}
+	const char* l1 = gPhoneLink == 3 ? "OTHER 3DS: FBI > REMOTE INSTALL" : "SYRUP-SYNTH.GITHUB.IO/SYRUP", * l2 = gPhoneLink == 3 ? "> SCAN QR CODE (THE NEWEST BUILD)" : "PLAYS IN A PHONE OR COMPUTER BROWSER";
+	text(160 - (int)strlen(l1) * 4, 208, l1, 1, RGB3(gPhoneLink == 3 ? TH->txt : TH->val)); text(160 - (int)strlen(l2) * 4, 222, l2, 1, RGB3(TH->dim));
+}
 static void drawPhoneLink(void) {   // the bottom screen: a QR code the phone's camera opens, the address under it
 	fb = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL); fbW = 320;
+	if (gPhoneLink >= 3) { drawGetSyrup(); return; }
 	rectP(0, 0, 320, 240, TH->bg);
 	text(6, 6, "LINK PHONE", 1, RGB3(TH->val));
 	for (int k = 0; k < 2; k++) { int on = gPhoneLink == k + 1, x = 96 + k * 82; rectP(x, 2, 78, 16, on ? TH->val : TH->keyOn); text(x + 39 - (k ? 8 : 6) * 4, 6, k ? "2ND UNIT" : "REMOTE", 1, RGB3(on ? TH->bg : TH->ink)); }
@@ -13531,7 +13549,7 @@ int main(void) {
 		if (gCtl && (kDown & KEY_A)) { if (page != 0) gChord = (gChord + 1) % NCHORD; topDirty = 1; }   // (the browser saves with its SAVE button or START > SAVE PATCH, not A)
 		if (gThemePick && (kDown & KEY_B)) { gThemePick = 0; kDown &= ~KEY_B; botDirty = 1; }
 		if (gPhoneLink && (kDown & (KEY_B | KEY_A))) { gPhoneLink = 0; kDown &= ~(KEY_B | KEY_A); botDirty = botAgain = 1; }
-		if (gPhoneLink && (kDown & (KEY_DLEFT | KEY_DRIGHT | KEY_L | KEY_R))) { gPhoneLink = 3 - gPhoneLink; kDown &= ~(KEY_DLEFT | KEY_DRIGHT | KEY_L | KEY_R); botDirty = botAgain = 1; }   // REMOTE / 2ND UNIT   // A / B close the QR
+		if (gPhoneLink && (kDown & (KEY_DLEFT | KEY_DRIGHT | KEY_L | KEY_R))) { gPhoneLink = gPhoneLink >= 3 ? 7 - gPhoneLink : 3 - gPhoneLink; kDown &= ~(KEY_DLEFT | KEY_DRIGHT | KEY_L | KEY_R); botDirty = botAgain = 1; }   // REMOTE / 2ND UNIT   // A / B close the QR
 		{ static char la[32] = ""; if (gPhoneLink && strcmp(la, gNetAddr)) { snprintf(la, sizeof la, "%s", gNetAddr); botDirty = botAgain = 1; } }   // the address arrives: draw the QR   // B closes the theme picker
 		if (gCtl && (kDown & KEY_B)) { latch = !latch; if (!latch) { allOff(); curKey = -1; gHeldN = 0; gArpN = 0; gArpOnN = 0; } topDirty = botDirty = 1; }
 		if (gN3 > 0 && (kDown & KEY_ZR)) {   // ZR: the sequence plays / stops
@@ -13571,6 +13589,7 @@ int main(void) {
 #ifdef SYRUP_NO_NET
 		if (startAct == START_LINK) say("WEB: USE THE PHONE BUTTON ABOVE");
 #else
+		if (startAct == START_GET) { gPhoneLink = 3; botDirty = botAgain = 1; }   // GET SYRUP: no Wi-Fi needed, the address is fixed
 		if (startAct == START_LINK) { gPhoneLink = 1; if (!gMidiNet) { gMidiNet = 1; netMidiChanged(); } botDirty = botAgain = 1; }   // LINK PHONE: Wi-Fi on, the QR up
 #endif   // one press: choosing it in the START menu is deliberate (and this one is saved first)
 		if (gSessClear) { gSessClear = 0; sessionClear(); latch = 0; curKey = -1; topDirty = botDirty = 1; }
@@ -13834,7 +13853,7 @@ int main(void) {
 			else if (gThemePick) { if (!prevTouch && themePickTouch(t.px, t.py)) topDirty = botDirty = topAgain = botAgain = 1; }
 			else if (gLs) { if (!prevTouch && lsTouch(t.px, t.py)) topDirty = botDirty = topAgain = botAgain = 1; }
 			else if (gPhoneLink) { if (!prevTouch && t.py < 20 && t.px >= 262) { gPhoneLink = 0; botDirty = botAgain = 1; }
-				else if (!prevTouch && t.py < 20 && t.px >= 96 && t.px < 260) { gPhoneLink = t.px < 176 ? 1 : 2; botDirty = botAgain = 1; } }
+				else if (!prevTouch && t.py < 20 && t.px >= 96 && t.px < 260) { gPhoneLink = (gPhoneLink >= 3 ? 3 : 1) + (t.px >= 176); botDirty = botAgain = 1; } }
 			else if (t.py < TAB_H) {
 				if (!prevTouch) {
 					int b = t.px * NCHIP / 320, again = !gPads && chipOfPage(page) == b;
