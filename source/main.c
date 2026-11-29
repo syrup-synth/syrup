@@ -3845,26 +3845,28 @@ static const PresetDef PRESETS[NSTYLES - 1][MAXPRE] = {
 	{{"MUSIC BOX", i_bells}, {"SAW 85", i_saw85}, {"ACID BOX", i_acidbox}, {"DEEP SUB", i_sub}, {"PREPARED", i_prepared},
 	 {"SQUELCH", i_squelch}, {"WARP STRINGS", i_warpstr}, {"TOY BOX", i_toybox}, {"ALL-IN-ONE", i_allinone}},
 };
-#define NUSER 8
+#define NUSER 32
 static SPatch gUser[NUSER];
 static int gStyle = 2, gPreset = 0;      // style + patch index shown in the browser
 static char gPatchName[24] = "INIT";
 static int gSaveSlot = 0;
 static const char* USER_PATH = "sdmc:/3ds/syrup/user_presets.bin";
 
+static char gSlotNm[NUSER][10]; static const char* SLOT_NAMES[NUSER];
 static void userLoad(void) {
-	for (int i = 0; i < NUSER; i++) { patchInit(&gUser[i]); snprintf(gUser[i].name, sizeof(gUser[i].name), "EMPTY %d", i + 1); gUser[i].magic = 0; }
+	for (int i = 0; i < NUSER; i++) { patchInit(&gUser[i]); snprintf(gUser[i].name, sizeof(gUser[i].name), "EMPTY %d", i + 1); gUser[i].magic = 0; snprintf(gSlotNm[i], sizeof gSlotNm[i], "USER %d", i + 1); SLOT_NAMES[i] = gSlotNm[i]; }
 	FILE* f = safeRead(USER_PATH);
 	if (!f) return;
 	fseek(f, 0, SEEK_END); long len = ftell(f); fseek(f, 0, SEEK_SET);
-	if (len == (long)(sizeof(SPatch) * NUSER)) {
-		SPatch tmp[NUSER];
-		if (fread(tmp, sizeof(SPatch), NUSER, f) == NUSER) for (int i = 0; i < NUSER; i++) if (tmp[i].magic == PATCH_MAGIC) gUser[i] = tmp[i];
-	} else if (len == (long)(PATCH_V1_SIZE * NUSER) || len == (long)(PATCH_V16_SIZE * NUSER) || len == (long)(PATCH_V17_SIZE * NUSER) || len == (long)(PATCH_V2_SIZE * NUSER) || len == (long)(PATCH_V3_SIZE * NUSER) || len == (long)(PATCH_V4_SIZE * NUSER) || len == (long)(PATCH_V5_SIZE * NUSER) || len == (long)(PATCH_V6_SIZE * NUSER) || len == (long)(PATCH_V7_SIZE * NUSER) || len == (long)(PATCH_V8_SIZE * NUSER) || len == (long)(PATCH_V9_SIZE * NUSER) || len == (long)(PATCH_V10_SIZE * NUSER) || len == (long)(PATCH_V11_SIZE * NUSER) || len == (long)(PATCH_V12_SIZE * NUSER) || len == (long)(PATCH_V13_SIZE * NUSER) || len == (long)(PATCH_V14_SIZE * NUSER) || len == (long)(PATCH_V15_SIZE * NUSER)) {   // older save files: newer fields get defaults
-		long rs = len / NUSER;
-		for (int i = 0; i < NUSER; i++) {
+	static const long SZ[] = {sizeof(SPatch), PATCH_V1_SIZE, PATCH_V16_SIZE, PATCH_V17_SIZE, PATCH_V2_SIZE, PATCH_V3_SIZE, PATCH_V4_SIZE, PATCH_V5_SIZE, PATCH_V6_SIZE, PATCH_V7_SIZE, PATCH_V8_SIZE, PATCH_V9_SIZE, PATCH_V10_SIZE, PATCH_V11_SIZE, PATCH_V12_SIZE, PATCH_V13_SIZE, PATCH_V14_SIZE, PATCH_V15_SIZE};
+	static const int CNT[] = {NUSER, 8};   // 32 slots now; files from before held 8
+	long rs = 0; int cnt = 0;
+	for (int c = 0; c < 2 && !rs; c++) for (int z = 0; z < (int)(sizeof SZ / sizeof SZ[0]); z++) if (len == SZ[z] * CNT[c]) { rs = SZ[z]; cnt = CNT[c]; break; }
+	if (rs) {   // older save files: newer fields get defaults
+		for (int i = 0; i < cnt; i++) {
 			SPatch t; patchInit(&t);
 			SPatch d; patchInit(&d);
+			if (rs == (long)sizeof(SPatch)) { if (fread(&t, rs, 1, f) == 1 && t.magic == PATCH_MAGIC) gUser[i] = t; continue; }
 			if (fread(&t, rs, 1, f) == 1 && (t.magic == PATCH_MAGIC17 || t.magic == PATCH_MAGIC16 || t.magic == PATCH_MAGIC1 || t.magic == PATCH_MAGIC2 || t.magic == PATCH_MAGIC3 || t.magic == PATCH_MAGIC4 || t.magic == PATCH_MAGIC5 || t.magic == PATCH_MAGIC6 || t.magic == PATCH_MAGIC7 || t.magic == PATCH_MAGIC8 || t.magic == PATCH_MAGIC9 || t.magic == PATCH_MAGIC10 || t.magic == PATCH_MAGIC11 || t.magic == PATCH_MAGIC12 || t.magic == PATCH_MAGIC13 || t.magic == PATCH_MAGIC14 || t.magic == PATCH_MAGIC15)) {
 				memcpy((char*)&t + rs, (char*)&d + rs, sizeof(SPatch) - rs);   // fields this save didn't have: defaults
 				t.magic = PATCH_MAGIC; gUser[i] = t;
@@ -4161,7 +4163,6 @@ static int gTableCount = T_BUILTIN;
 static const char* TABLE_NAME_DUMMY[1] = {""};
 static const char* PRESET_DUMMY[1] = {""};
 static const char* PRESS_RIGHT[1] = {"PRESS >"};
-static const char* SLOT_NAMES[NUSER] = {"USER 1", "USER 2", "USER 3", "USER 4", "USER 5", "USER 6", "USER 7", "USER 8"};
 
 #define OSC_PAGE(o, D, DT) { \
 	PE("ON", &gOsc[o].on, 2, ONOFF, D), \
@@ -5147,8 +5148,9 @@ static void drawTop(int page, int sel, int oct, int latch) {
 		}
 		rect(bx + 84, 33, 1, 186, LINE);
 		int user = gStyle == NSTYLES - 1;
-		for (int i = 0; i < presetCount(gStyle) + user; i++) {
-			int y = 34 + i * 11, cur = i == gPreset;
+		int tot = presetCount(gStyle) + user, off = gPreset - 8; if (off > tot - 16) off = tot - 16; if (off < 0) off = 0;   // 16 rows: a long list (USER) scrolls with you
+		for (int i = off; i < tot && i < off + 16; i++) {
+			int y = 34 + (i - off) * 11, cur = i == gPreset;
 			char nm[16];
 			if (user && i == NUSER) snprintf(nm, sizeof(nm), "INIT PATCH");
 			else if (user && gUser[i].magic != PATCH_MAGIC) snprintf(nm, sizeof(nm), "%d  - EMPTY -", i + 1);
@@ -5598,6 +5600,7 @@ static void kbFinish(int ok) {   // OK / CANCEL (cancel: a patch keeps its name,
 	char nm[24]; snprintf(nm, sizeof nm, "%s", ok && gKb.buf[0] && gKb.buf[0] != ' ' ? gKb.buf : gKb.def);
 	if (what == 1) { if (ok) patchSaveTo(gKb.slot, nm); else say("NOT SAVED"); }
 	if (what == 2) { snprintf(gKbDone, sizeof gKbDone, "%s", nm); sessDue(4); }
+	if (what == 3 && ok && gKb.slot >= 0 && gKb.slot < NUSER) { snprintf(gUser[gKb.slot].name, sizeof(gUser[gKb.slot].name), "%s", nm); if (gStyleCur == NSTYLES - 1 && gPresetCur == gKb.slot) snprintf(gPatchName, sizeof(gPatchName), "%s", nm); gUserSaveDue = 1; say("RENAMED"); }
 }
 static void kbTouch(int x, int y) {   // a fresh press
 	int n = (int)strlen(gKb.buf);
@@ -7202,6 +7205,14 @@ static int gBrStyle = -1;   // the style shown (-1 = the one playing)
 static const char* STYLE_SHORT[NSTYLES] = {"BASS", "LEAD", "PAD", "KEYS", "PLUCK", "CHORD", "SEQ", "TEXTUR", "CHIP", "SPACE", "CHPSET", "MOTION", "QUIRKS", "RAVE", "DRUMS", "GROOVE", "IDM", "USER"};
 static int brStyle(void) { return gBrStyle >= 0 ? gBrStyle : gStyle; }
 static int brCount(int st) { return presetCount(st) + (st == NSTYLES - 1); }   // USER: the slots, then INIT PATCH
+static int gBrPage = 0, gBrPageSt = -1;
+static int brPer(int n) { return n > BR_COLS * BR_ROWS ? BR_COLS * (BR_ROWS - 1) : BR_COLS * BR_ROWS; }
+static int brPage(int st) {   // the page shown: the one with the patch you're on, until you turn it
+	int n = brCount(st), per = brPer(n), np = (n + per - 1) / per;
+	static int lastPre = -1; if (st == gStyleCur && gPresetCur != lastPre) { lastPre = gPresetCur; gBrPageSt = -1; }   // a new patch: its page
+	if (gBrPageSt != st) { gBrPageSt = st; gBrPage = st == gStyleCur ? gPresetCur / per : 0; }
+	if (gBrPage >= np) gBrPage = np - 1; if (gBrPage < 0) gBrPage = 0; return gBrPage;
+}
 static int brFirst(void) { int f = stySlot(brStyle()) - 2; if (f < 0) f = 0; if (f > NVSTY - 5) f = NVSTY - 5; return f; }   // a position in VSTY
 static void drawBrowser(void) {
 	rectP(0, XY_Y, 320, WORK_B - XY_Y, TH->bg);
@@ -7212,9 +7223,15 @@ static void drawBrowser(void) {
 		const u8* c = lit ? TH->ink : here ? TH->val : TH->tabTxt; text(x + 25 - (int)strlen(STYLE_SHORT[st]) * 4, BR_Y + 4, STYLE_SHORT[st], 1, c[0], c[1], c[2]);
 	}
 	{ int arm = gSaveArm >= 0 && osGetTime() - gSaveArmT < 3000; rectP(264, BR_Y, 54, BR_SH, arm ? TH->warn : TH->tab); text(291 - (arm ? 5 : 4) * 4, BR_Y + 4, arm ? "AGAIN" : "SAVE", 1, RGB3(TH->tabTxt)); }
-	int n = brCount(bs), cw = 320 / BR_COLS;
-	for (int i = 0; i < n && i < BR_COLS * BR_ROWS; i++) {
-		int x = (i % BR_COLS) * cw + 2, y = BR_GY + (i / BR_COLS) * BR_RH, cur = bs == gStyleCur && i == gPresetCur;
+	int n = brCount(bs), cw = 320 / BR_COLS, pg = brPage(bs), per = brPer(n), o = pg * per;
+	if (per < n) {   // more than one page (USER): the last row turns the pages
+		int y = BR_GY + (BR_ROWS - 1) * BR_RH, np = (n + per - 1) / per; char t[20]; snprintf(t, sizeof t, "PAGE %d/%d", pg + 1, np);
+		rectP(2, y, cw - 4, BR_RH - 1, TH->tab); text(2 + cw / 2 - 12, y + 2, "< <", 1, RGB3(TH->tabTxt));
+		text(cw + cw / 2 - (int)strlen(t) * 4, y + 2, t, 1, RGB3(TH->dim));
+		rectP(2 * cw + 2, y, cw - 4, BR_RH - 1, TH->tab); text(2 * cw + cw / 2 - 12, y + 2, "> >", 1, RGB3(TH->tabTxt));
+	}
+	for (int j = 0; j < per && o + j < n; j++) {
+		int i = o + j, x = (j % BR_COLS) * cw + 2, y = BR_GY + (j / BR_COLS) * BR_RH, cur = bs == gStyleCur && i == gPresetCur;
 		char nm[16]; const char* src = bs == NSTYLES - 1 && i == NUSER ? "INIT PATCH" : bs == NSTYLES - 1 && gUser[i].magic != PATCH_MAGIC ? "- EMPTY -" : presetName(bs, i);
 		snprintf(nm, sizeof(nm), "%.12s", src);
 		rectP(x, y, cw - 4, BR_RH - 1, cur ? TH->keyOn : (i / BR_COLS) & 1 ? TH->pad : TH->grid);
@@ -7224,6 +7241,16 @@ static void drawBrowser(void) {
 }
 static int browseStep(int ds, int dp, int fresh);
 static void browseSave(void);
+static int gUserMenuSlot = -1;
+static void ddUserAct(int a) {
+	int i = gUserMenuSlot; if (i < 0 || i >= NUSER) return;
+	if (a == 1) { gKb.slot = i; kbOpen(3, "RENAME THIS PATCH", gUser[i].name); }
+	if (a == 2) { char m[40]; snprintf(m, sizeof m, "DELETED %.20s", gUser[i].name); patchInit(&gUser[i]); gUser[i].magic = 0; snprintf(gUser[i].name, sizeof(gUser[i].name), "EMPTY %d", i + 1); gUserSaveDue = 1; gEdited = 1; say(m); }
+}
+static void userMenu(int i) {   // tap the USER patch you're on
+	static int pick; static const char* const A[3] = {"KEEP IT", "RENAME", "DELETE (CAN'T BE UNDONE)"}; static char t[28];
+	gUserMenuSlot = i; pick = -1; snprintf(t, sizeof t, "USER %d: %.14s", i + 1, gUser[i].name); ddOpen(t, &pick, 3, A, ddUserAct);
+}
 static int browserTouch(int x, int y) {   // 1 = the sound changed
 	if (y >= BR_Y && y < BR_Y + BR_SH) {
 		if (x >= 262) { browseSave(); return 0; }
@@ -7232,8 +7259,11 @@ static int browserTouch(int x, int y) {   // 1 = the sound changed
 		gBrStyle = st; return 0;
 	}
 	if (y < BR_GY || y >= BR_GY + BR_ROWS * BR_RH) return 0;
-	int i = ((y - BR_GY) / BR_RH) * BR_COLS + x / (320 / BR_COLS), bs = brStyle();
-	if (i >= brCount(bs)) return 0;
+	int bs = brStyle(), n = brCount(bs), per = brPer(n), pg = brPage(bs), np = (n + per - 1) / per, j = ((y - BR_GY) / BR_RH) * BR_COLS + x / (320 / BR_COLS);
+	if (per < n && j >= per) { int c = x / (320 / BR_COLS); if (c == 0) gBrPage = (pg + np - 1) % np; if (c == 2) gBrPage = (pg + 1) % np; return 0; }
+	int i = pg * per + j;
+	if (i >= n) return 0;
+	if (bs == NSTYLES - 1 && bs == gStyleCur && i == gPresetCur && i < NUSER && gUser[i].magic == PATCH_MAGIC) { userMenu(i); return 0; }   // the USER patch you're on: RENAME / DELETE
 	gStyle = bs; gPreset = i - 1; gBrStyle = -1;
 	return browseStep(0, 1, 1);
 }
