@@ -2579,7 +2579,7 @@ static volatile const char* gWhere = "START"; static volatile u32 gBeat = 0, gHu
 static float gClockDebt = 0; static volatile int gClockSkips = 0;   // HARDWARE page shows skips
 static void arpTick(float dt);
 static void seqTick(float dt); static void tapeSeqStarted(void); static void clickTick(void);
-static void drumTick(float dt); static void shakeQTick(void);
+static void drumTick(float dt); static void shakeQTick(void); static void tsqTick(void); static void drawTsq(void); static int tsqTouch(int x, int y, int press);
 static int tqDrain(int inTick); static int mqDrain(int inTick); static volatile int gTickMidi; static volatile int gTqUi;
 static void csRampTick(void) {   // audio tick, voice lock held: SUB layers on the second chip glide to their level
 	if (!gCsndOK) return; int any = 0;
@@ -2672,7 +2672,7 @@ static void audioTick(void* data) {
 	while (dt > 1e-6f) {   // missed frames: catch up in frame-sized pieces so every step still fires, in order
 		float d = dt > 160.0f / DSPRATE ? 160.0f / DSPRATE : dt; dt -= d; gClkSilent = late > 0; late -= d;
 		if (!gMirror) { seqTick(d); arpTick(d); progTick(); chordArpTick(d); bassTick(d); }   // a mirror plays only what the 3DS sends; ONE TRANSPORT: the arp, the pads' AUTO progression and bass lines all count its 16ths
-		drumTick(d);
+		drumTick(d); tsqTick();
 		clickTick(); midiDrumOffTick();
 		shakeQTick();
 		gateTick(d, seqStepNow());
@@ -5646,6 +5646,7 @@ static void drawGrid(void) {
 	}
 	if (gPatView == 3) { gDgShift = 16; drawDrumGrid(); if (gDgEd) drawDgEd(); gDgShift = 0; return; }   // DRUMS, right in the sequencer
 	if (gStepEd >= 0 && gPatView) gPatView = 0;   // (the editor sits on the top screen now, over the roll)
+	if (gPatView == 4) { drawTsq(); return; }   // TAPE SEQ
 	if (gPatView == 2) { drawTapeView(); return; }
 	if (gPatView) { drawPatView(); return; }
 	if (gSeqPart == 1) { drawChordGrid(); drawPartLane(); drawPartStrip(); return; }   // CHORD: chords of any length; the BAR lane is the pages (no second strip)
@@ -6065,6 +6066,7 @@ static int gridTouch(int x, int y, int press, int release) {   // 1 = redraw
 	if (gStepEd >= 0 && gPatView != 3 && y >= VEL_Y - 2 && y < PG_Y + 11) { if (press) seStripTouch(x); return 1; }   // the NOTE EDITOR's strip (the editor is on the top screen)
 	if (press && y < XY_Y + 15) { gridButtons(x); return 1; }
 	if (gPatView == 3) { gDgShift = 16; int r = release ? drumGridRelease() : drumGridTouch(x, y, press); gDgShift = 0; return r; }
+	if (gPatView == 4) return tsqTouch(x, y, press);
 	if (gPatView == 2) return tapeTouch(x, y, press, release);
 	if (gPatView) { if (press) patViewTouch(x, y); return press; }
 	if (PRB && y >= VEL_Y - 2) { if (!press) return 0; int i = (x - ROLL_KW) / ((320 - ROLL_KW) / 4);   // CHORD / BASS: the BAR lane is the page strip
@@ -7472,13 +7474,13 @@ static void ddTabPick(int i);
 static int gTabMenuB = -1, gTabPick = 0;
 static void tabMenu(int b, int page) {
 	static const char* OSCN[3] = {"OSC A", "OSC B", "SUB + NOISE"}, * FILN[4] = {"FILTER", "ENV 1", "ENV 2", "ENV 3+4"}, * MODN[5] = {"MATRIX", "LFO 1+2", "LFO 3", "LFO 4", "MOTION"},
-		* SEQN[4] = {"PIANO ROLL", "DRUMS", "SONG + PATTERNS", "TAPE"}; static const char* FXN[5];
+		* SEQN[5] = {"PIANO ROLL", "DRUMS", "SONG + PATTERNS", "TAPE", "TAPE SEQ (TRACKS AS SAMPLES)"}; static const char* FXN[5];
 	gTabMenuB = b;
 	if (b == 0) { gTabPick = page >= 1 && page <= 3 ? page - 1 : -1; ddOpen("OSC", &gTabPick, 3, OSCN, ddTabPick); }
 	if (b == 1) { gTabPick = page == 4 ? gPnlSub[1] & 3 : -1; ddOpen("FILTER + ENVELOPES", &gTabPick, 4, FILN, ddTabPick); }
 	if (b == 2) { gTabPick = page == 5 ? gModView : -1; ddOpen("MOD", &gTabPick, 5, MODN, ddTabPick); }
 	if (b == 4) { for (int i = 0; i < 5; i++) FXN[i] = PNL_FX[i].tab; gTabPick = page == 10 ? gPnlSub[2] % 5 : -1; ddOpen("FX", &gTabPick, 5, FXN, ddTabPick); }
-	if (b == 5) { gTabPick = page != 7 && page != 11 ? -1 : page == 11 || gPatView == 3 ? 1 : gPatView == 1 ? 2 : gPatView == 2 ? 3 : 0; ddOpen("SEQUENCER", &gTabPick, 4, SEQN, ddTabPick); }
+	if (b == 5) { gTabPick = page != 7 && page != 11 ? -1 : page == 11 || gPatView == 3 ? 1 : gPatView == 1 ? 2 : gPatView == 2 ? 3 : gPatView == 4 ? 4 : 0; ddOpen("SEQUENCER", &gTabPick, 5, SEQN, ddTabPick); }
 	gDdHold = 1;
 }
 static void ddTabPick(int i) {
@@ -7487,7 +7489,7 @@ static void ddTabPick(int i) {
 	if (b == 1) { gPnlSub[1] = i; gPageWant = 4; }
 	if (b == 2) { gModView = i; gMxDrag = -1; gMxPick = -1; gLfPick = -1; gPageWant = 5; }
 	if (b == 4) { gPnlSub[2] = i; gPageWant = 10; }
-	if (b == 5) { gStepEd = -1; gDgEd = 0; gPatView = i == 0 ? 0 : i == 1 ? 3 : i == 2 ? 1 : 2; gPageWant = 7; }
+	if (b == 5) { gStepEd = -1; gDgEd = 0; gPatView = i == 0 ? 0 : i == 1 ? 3 : i == 2 ? 1 : i == 3 ? 2 : 4; gPageWant = 7; }
 }
 static int pnlSec(void) { int p = gCurPage; return p >= 1 && p <= 3 ? 0 : p == 4 ? 1 : p == 10 ? 2 : -1; }
 static const PnlSub* pnlCur(int* n) {
@@ -8443,6 +8445,27 @@ static void tapeStopPlay(void) {
 	if (gCsndOK) { for (int i = 0; i < NTRK * 2; i++) if (gTapeCh[i] >= 0) CSND_SetPlayState(gTapeCh[i], 0); csndExecCmds(false); }
 	gTapePlay = 0;
 }
+// TAPE SEQUENCER: the tape tracks as samples. A row per track, 16 steps on the sequencer's 16ths; a hit plays the track from
+// its top, once (the next hit on that row cuts it). A track with any hits is a sample: it no longer loops with the tape
+static u8 gTsq[NTRK][16]; static int gTsqSaveDue = 0;
+static int tsqUsed(int t) { for (int i = 0; i < 16; i++) if (gTsq[t][i]) return 1; return 0; }
+static void tsqHit(int t, float vel) {   // audio thread (voice lock held), or a tap
+	if (!gCsndOK || !gTapePlay || !gTpHave[t] || gTapeCh[t * 2 + 1] < 0) return;
+	if (gTpMute[t] || (gSoloAny() && !gPartSolo[4 + t])) return;
+	u32 l = (u32)(gTpLevel[t] * TAPE_GAIN * vel * 0x8000); if (l > 0xFFFF) l = 0xFFFF;
+	for (int k = 0; k < 2; k++) {
+		int c = gTapeCh[t * 2 + k]; float sp = TSPD[gTpSpd[t]];
+		u32 flags = SOUND_FORMAT_ADPCM | SOUND_ONE_SHOT | SOUND_LINEAR_INTERP | SOUND_ENABLE | SOUND_CHANNEL(c) | (CSND_TIMER((int)lroundf(32728 * sp)) << 16);
+		CSND_SetPlayState(c, 0); CSND_SetAdpcmState(c, 0, 0, 0); CSND_SetAdpcmState(c, 1, 0, 0); CSND_SetAdpcmReload(c, false);
+		CSND_SetChnRegs(flags, osConvertVirtToPhys(gTp[t][k]), osConvertVirtToPhys(gTp[t][k]), gTapeLen / 2, csMono(k ? l << 16 : l), 0);
+	}
+}
+static void tsqTick(void) {   // audio thread: a new 16th of the transport
+	static unsigned last = ~0u; if (!gSeqPlaying) { last = ~0u; return; } if (gSeqClock == last) return; last = gSeqClock;
+	int i = (int)(gSeqClock & 15), any = 0;
+	for (int t = 0; t < NTRK; t++) if (gTsq[t][i]) { tsqHit(t, gTsq[t][i] / 255.0f); any = 1; }
+	if (any) csndExecCmds(false);
+}
 static void tapeStartPlay(int except) {   // every track on tape (but the one recording), from the top, looping (until STOP)
 	tapeStopPlay();
 	if (!gCsndOK || !gTapeLen) return;
@@ -8452,6 +8475,7 @@ static void tapeStartPlay(int except) {   // every track on tape (but the one re
 	for (int t = 0; t < NTRK; t++) {
 		if (!gTpHave[t] || t == except) continue;
 		if (gTapeCh[t * 2 + 1] < 0) { short_ = 1; continue; }
+		if (tsqUsed(t)) continue;   // a sample (TAPE SEQ): its channels wait for its hits
 		u32 l = gTpMute[t] || (gSoloAny() && !gPartSolo[4 + t]) ? 0 : (u32)(gTpLevel[t] * TAPE_GAIN * 0x8000);
 		for (int k = 0; k < 2; k++) {
 			int c = gTapeCh[t * 2 + k]; stealCh(BK_CSND, c);   // (now, not a SUB fade-out: the fade would stop the tape and pull its volume to 0 - MUTE never came back)
@@ -8722,6 +8746,37 @@ static void tapeExport(void) {   // each track and the mix, 16-bit WAV at the co
 #define TP_RY (TP_Y + 22)
 #define TP_RH 32
 #define TP_OPT_Y (TP_RY + NTRK * TP_RH + 14)
+#define TSQ_Y (XY_Y + 30)
+#define TSQ_RH 38
+#define TSQ_X 44
+static void drawTsq(void) {   // TAPE SEQ: a row per tape track
+	text(4, XY_Y + 18, "TAPE SEQ: A HIT PLAYS THE TRACK", 1, RGB3(TH->dim));
+	int cw = (320 - TSQ_X - 2) / 16, head = gSeqPlaying ? (int)(gSeqClock & 15) : -1;
+	for (int t = 0; t < NTRK; t++) {
+		int y = TSQ_Y + t * TSQ_RH, have = gTpHave[t]; static const u8 C[3] = {230, 150, 90};
+		rect(2, y, TSQ_X - 4, TSQ_RH - 4, have ? C[0] / 3 : 30, have ? C[1] / 3 : 30, have ? C[2] / 3 : 30);
+		char nm[6]; snprintf(nm, sizeof nm, "T%d", t + 1); text(10, y + 8, nm, 1, have ? C[0] : 90, have ? C[1] : 90, have ? C[2] : 90);
+		text(6, y + 20, !have ? "--" : tsqUsed(t) ? "HITS" : "LOOP", 1, RGB3(TH->dim));
+		for (int i = 0; i < 16; i++) {
+			int x = TSQ_X + i * cw, on = gTsq[t][i] != 0, at = i == head;
+			rectP(x, y, cw - 2, TSQ_RH - 4, at ? TH->grid : (i / 4) & 1 ? TH->pad : TH->bg);
+			if (on) rect(x + 2, y + 3, cw - 6, TSQ_RH - 10, at ? 255 : C[0], at ? 255 : C[1], at ? 255 : C[2]);
+			else outlineP(x + 1, y + 1, cw - 4, TSQ_RH - 6, TH->grid);
+		}
+	}
+	text(4, TSQ_Y + 4 * TSQ_RH + 2, "A TRACK WITH HITS PLAYS ONLY ON THEM", 1, RGB3(TH->dim));
+}
+static int tsqTouch(int x, int y, int press) {
+	if (!press || y < TSQ_Y || y >= TSQ_Y + 4 * TSQ_RH) return 0;
+	int t = (y - TSQ_Y) / TSQ_RH, cw = (320 - TSQ_X - 2) / 16;
+	if (x < TSQ_X) { if (!gTpHave[t]) say("THAT TRACK IS EMPTY: RECORD IT ON TAPE FIRST"); else if (!gTapePlay) say("PRESS PLAY: THE HITS PLAY WITH THE SEQUENCE"); else { tsqHit(t, 1); if (gCsndOK) csndExecCmds(false); } return 1; }
+	int i = (x - TSQ_X) / cw; if (i < 0 || i > 15) return 0;
+	int was = tsqUsed(t); gTsq[t][i] = gTsq[t][i] ? 0 : 255; gTsqSaveDue = 1;
+	if (was != tsqUsed(t) && gTapePlay && gTapeRec < 0) tapeStartPlay(-1);   // a track turned sample (or back to a loop)
+	return 1;
+}
+static void tsqLoad(void) { FILE* f = fopen("sdmc:/3ds/syrup/tapeseq.bin", "rb"); if (!f) return; if (fread(gTsq, sizeof gTsq, 1, f) != 1) memset(gTsq, 0, sizeof gTsq); fclose(f); }
+static void tsqSave(void) { FILE* f = fopen("sdmc:/3ds/syrup/tapeseq.bin", "wb"); if (!f) return; fwrite(gTsq, sizeof gTsq, 1, f); fclose(f); }
 static void drawTapeView(void) {
 	const char* TB[5] = {gMixOn ? (gTapeCont ? "CONT" : "RSTRT") : "< PAT", "", "REC", "PLAY", "WAV"};   // (in MIX: the loops' mode)
 	for (int i = 0; i < 5; i++) {
@@ -13132,7 +13187,7 @@ int main(void) {
 	tableSelect(&A->tb, A->table); tableSelect(&B->tb, B->table);
 	LightLock_Init(&gMipsLock);
 	LightLock_Init(&gVoiceLock); LightLock_Init(&gNetLock);
-	userLoad(); learnLoad();   // MIDI LEARN bindings
+	userLoad(); tsqLoad(); learnLoad();   // MIDI LEARN bindings
 	upCheckTook();
 	seqDefault();
 	seqLoad(); patLockLoad();
@@ -14021,6 +14076,7 @@ int main(void) {
 		if (gLearnSaveDue) { gLearnSaveDue = 0; saverWant(SV_LEARN); }
 		{ static u64 at = 0; u64 tn = osGetTime(); if (tn - at > 5000) { at = tn; if (!(gSaveBusy & SV_LAST) && lastSnap()) saverWant(SV_LAST); gSeqSaveDue = 1; } }   // AUTOSAVE: the sound and the sequences every 5 s
 		if (gBrightSaveDue) { gBrightSaveDue = 0; gSavePage = page; gSaveMark[0] = 0; saverWant(SV_PAGE); }
+		if (gTsqSaveDue) { gTsqSaveDue = 0; tsqSave(); }
 		if (gUserSaveDue) { gUserSaveDue = 0; WHERE("USER SAVE"); if (!userSave()) say("COULDN'T SAVE THE PATCH TO THE SD CARD"); }
 		if (gSessDue) { int w = gSessDue; gSessDue = 0;   // SESSIONS: the file work, with the voice lock let go
 			if (w == 3) { int n = sessionLoadFiles(); LightLock_Lock(&gVoiceLock); sessionLoadApply(n < 0 ? 0 : n); LightLock_Unlock(&gVoiceLock); topDirty = botDirty = 1; }
