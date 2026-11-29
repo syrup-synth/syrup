@@ -1276,7 +1276,7 @@ static void startVoice(int vi) {
 		if (gSubLevel > 0.01f) { roles[nr] = R_SUB; bks[nr++] = subBk(nr); }
 		}
 	}
-	int subSoft = 0; if (!v->isEcho && gAudioClock) for (int i = 0; i < nr; i++) if (roles[i] == R_SUB && bks[i] == BK_DSP) subSoft = 1;   // a SUB on the DSP is rendered (smooth level); the oscillators go with it, so the two start in step (in phase, as before)
+	int subSoft = 0; if (!v->isEcho && gAudioClock && !gOldHW) for (int i = 0; i < nr; i++) if (roles[i] == R_SUB && bks[i] == BK_DSP) subSoft = 1;   // a SUB on the DSP is rendered (smooth level); the oscillators go with it, so the two start in step (in phase, as before)
 	int hwRoom = 0;   // an Old 2DS / 3DS: the layers go to the DSP's own channels while there's room (the DSP mixes them for free; mixing them in software on the main core is what made chords choppy there)
 	if (gOldHW && !subSoft) { int no_ = 0; for (int i = 0; i < nr; i++) if (roles[i] <= R_B2) no_++; hwRoom = freeCount(BK_DSP) >= no_ + 4; }
 	if (subSoft || (!v->isEcho && gSoftMode && gAudioClock && gQScream < 0.001f && !hwRoom)) {   // SOFT LAYERS: the oscillator layers ride one channel (SCREAM wants a filter per layer: hardware)
@@ -14090,7 +14090,10 @@ int main(void) {
 			}
 		}
 		int chg[2];
-		for (int o = 0; o < 2; o++) chg[o] = (gForceBuild & (1 << o)) || fabsf(pe[o] - lastPos[o]) > 0.002f || fabsf(we[o] - lastWarp[o]) > 0.002f;
+		// an Old 2DS / 3DS: an envelope or LFO sweeping WT POS / WARP rebuilt the table every frame - more than its cores have
+		// (EP SATURDAY, SOUL WALK fell apart). There the table follows in coarser steps, at most every third frame
+		static int rbGap = 0; rbGap++; float thr = gOldHW ? 0.02f : 0.002f; int slow = gOldHW && rbGap < 3;
+		for (int o = 0; o < 2; o++) chg[o] = (gForceBuild & (1 << o)) || (!slow && (fabsf(pe[o] - lastPos[o]) > thr || fabsf(we[o] - lastWarp[o]) > thr));
 		if (chg[1] && A->warp >= W_FM) chg[0] = 1;
 		if (chg[0] && B->warp >= W_FM) chg[1] = 1;
 		if ((chg[0] || chg[1]) && !AGET(gJobBusy)) {
@@ -14099,6 +14102,7 @@ int main(void) {
 				j.pe[o] = pe[o]; j.we[o] = we[o]; j.chg[o] = chg[o]; j.used[o] = usedLevels(o);
 				if (chg[o]) { lastPos[o] = pe[o]; lastWarp[o] = we[o]; gPosEff[o] = pe[o]; }
 			}
+			rbGap = 0;
 			if (gWorker) { gJob = j; ASET(gJobTaken, 0); ASET(gJobBusy, 1); LightEvent_Signal(&gJobEv); }   // core 1
 			else { gMainJob = j; gMainJobDue = 1; }   // no core 1: rebuilt below, after the voice lock is let go (it used to stall the clock)
 			gForceBuild = 0;
