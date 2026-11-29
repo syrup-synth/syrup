@@ -4677,6 +4677,7 @@ static inline const Theme* thCur(void) { if (!gThBuilt) themeBuild(); return &gT
 #define PANEL RGB3(TH->bg)
 #define AMB   RGB3(TH->txt)
 #define AMB2  RGB3(TH->line)
+static void stepEdTopMaybe(void);
 #define DIM   RGB3(TH->dim)
 #define TXT   RGB3(TH->txt)
 #define LINE  RGB3(TH->line)
@@ -5173,6 +5174,7 @@ static void drawTop(int page, int sel, int oct, int latch) {
 		else snprintf(s, sizeof(s), "%s %s  LOOP %c  %s", NOTE_NAMES[gRoot], SCALE_NAMES[gScale], 'A' + gPatCur, gSeqPlaying ? "PLAY" : "STOP");
 		text(10, 80, s, 1, gSeqPlaying ? VAL : DIM);
 		if (gSeqPart == 1 || gSeqPart == 2) drawPartTopInfo(); else drawRollChords();
+		stepEdTopMaybe();   // the NOTE EDITOR, over the left panel (when a note's open)
 	} else if (page == 1 || page == 2) {
 		Osc* o = &gOsc[focus];
 		if (!visActive(page)) {
@@ -5643,7 +5645,7 @@ static void drawGrid(void) {
 		text(x + 160 / GRID_BTNS - (int)strlen(B[i]) * 4, XY_Y + 3, B[i], 1, tc[0], tc[1], tc[2]);
 	}
 	if (gPatView == 3) { gDgShift = 16; drawDrumGrid(); if (gDgEd) drawDgEd(); gDgShift = 0; return; }   // DRUMS, right in the sequencer
-	if (gStepEd >= 0) { drawStepEd(); return; }
+	if (gStepEd >= 0 && gPatView) gPatView = 0;   // (the editor sits on the top screen now, over the roll)
 	if (gPatView == 2) { drawTapeView(); return; }
 	if (gPatView) { drawPatView(); return; }
 	if (gSeqPart == 1) { drawChordGrid(); drawPartLane(); drawPartStrip(); return; }   // CHORD: chords of any length; the BAR lane is the pages (no second strip)
@@ -5929,6 +5931,40 @@ static void drawStepEd(void) {
 	rectP(4, SE_CP_Y, 152, 16, TH->tab); text(64, SE_CP_Y + 4, "COPY", 1, RGB3(TH->tabTxt));
 	rectP(162, SE_CP_Y, 152, 16, gClipOk ? TH->tab : TH->pad); text(218, SE_CP_Y + 4, "PASTE", 1, RGB3(gClipOk ? TH->tabTxt : TH->grid));
 }
+// NOTE EDITOR on the TOP screen: every setting of the note you held, the roll stays on the bottom (its velocity lane
+// becomes <ST ST> RND COPY PASTE DONE). D-pad up / down: the setting; left / right or the circle pad: the value; B: done
+static const int SE_ORDER[SE_N] = {0, 1, 2, 6, 7, 11, 12, 13, 3, 4, 5, 14, 8, 9, 10};
+static void drawStepEdTop(void) {
+	char t[40]; int nt = gStepEdRow;
+	rect(4, 30, 197, 195, RGB3(TH->bg)); frame(4, 30, 196, 194);   // over what the panel showed
+	if (kitDrumOf(nt) >= 0) snprintf(t, sizeof(t), "STEP %d  %s", gStepEd + 1, kitPadName(kitDrumOf(nt)));
+	else snprintf(t, sizeof(t), "STEP %d  %s%d", gStepEd + 1, NOTE_NAMES[nt % 12], nt / 12 - 1);
+	text(10, 34, t, 1, VAL); text(196 - 6 * 8, 34, "B DONE", 1, DIM);
+	for (int r = 0; r < SE_N; r++) {
+		int k = SE_ORDER[r], y = 48 + r * 12, v = seGet(k), sel = k == gSeSel;
+		if (r == 8) rect(8, y - 2, 188, 1, LINE);   // the locks and the rhythm row below
+		if (sel) rect(7, y - 2, 190, 11, HI);
+		char vs[12]; seFmt(k, v, vs, sizeof(vs));
+		if (sel) { text(10, y, SE_NAMES[k], 1, HITXT); text(196 - (int)strlen(vs) * 8, y, vs, 1, HITXT); }
+		else { text(10, y, SE_NAMES[k], 1, k >= 8 && k <= 10 ? TH->keyOn[0] : TH->txt[0], k >= 8 && k <= 10 ? TH->keyOn[1] : TH->txt[1], k >= 8 && k <= 10 ? TH->keyOn[2] : TH->txt[2]); text(196 - (int)strlen(vs) * 8, y, vs, 1, VAL); }
+		float f = (v - SE_MIN[k]) / (float)(SE_MAX[k] - SE_MIN[k]); int bx = 84, bw = 56, p = (int)(f * bw);
+		if (SE_MAX[k] - SE_MIN[k] > 1) { rect(bx, y + 3, bw, 2, LINE); if (SE_MIN[k] < 0) { int z = bw / 2, a = p < z ? p : z, b = p < z ? z : p; rect(bx + a, y + 2, b - a + 1, 4, sel ? HITXT : VAL); } else rect(bx, y + 2, p + 1, 4, sel ? HITXT : VAL); }
+	}
+}
+static void stepEdTopMaybe(void) { if (gStepEd >= 0 && gPatView != 3) drawStepEdTop(); }
+static void drawSeStrip(void) {   // the bottom's velocity lane while the editor's up
+	static const char* B[6] = {"<ST", "ST>", "RND", "COPY", "PASTE", "DONE"};
+	rectP(0, VEL_Y - 2, 320, VEL_H + 3, TH->bg);
+	for (int i = 0; i < 6; i++) { int x = 2 + i * 53, on = i == 5, dim = i == 4 && !gClipOk; rectP(x, VEL_Y, 50, VEL_H, on ? TH->keyOn : TH->tab); const u8* c = on ? TH->ink : dim ? TH->grid : TH->tabTxt; text(x + 25 - (int)strlen(B[i]) * 4, VEL_Y + VEL_H / 2 - 4, B[i], 1, c[0], c[1], c[2]); }
+}
+static int stepEdTouch(int x, int y, int press, int release);
+static int seStripTouch(int x) {
+	int b = (x - 2) / 53; if (b < 0) b = 0; if (b > 5) b = 5;
+	static const int Y = SE_Y + 2, XS[6] = {180, 230, 140, 0, 0, 280};   // through the editor's own buttons
+	if (b == 3) return stepEdTouch(60, SE_CP_Y + 4, 1, 0);
+	if (b == 4) return stepEdTouch(240, SE_CP_Y + 4, 1, 0);
+	return stepEdTouch(XS[b], Y, 1, 0);
+}
 static int gSeDrag = -1;
 static int stepEdTouch(int x, int y, int press, int release) {
 	if (release) { gSeDrag = -1; return 1; }
@@ -6042,7 +6078,7 @@ static int gGtMove = 0, gMvSt = -1, gMvNt = 0, gMvLen = 1, gMvSt0 = 0, gMvNt0 = 
 static int gGtErase = 0, gRollKeyOn = 0;   // gRollKeyOn: a key of the roll is held (its chord sounding)
 static int gridTouch(int x, int y, int press, int release) {   // 1 = redraw
 	if (partStripShown() && ((press && y >= PART_Y) || gPtHold)) return partTouch(x, y, press, release, 7);   // the PARTS strip
-	if (gStepEd >= 0 && gPatView != 3 && !(press && y < XY_Y + 15)) return stepEdTouch(x, y, press, release);
+	if (gStepEd >= 0 && gPatView != 3 && y >= VEL_Y - 2 && y < VEL_Y + VEL_H + 1) { if (press) seStripTouch(x); return 1; }   // the NOTE EDITOR's strip (the editor is on the top screen)
 	if (press && y < XY_Y + 15) { gridButtons(x); return 1; }
 	if (gPatView == 3) { gDgShift = 16; int r = release ? drumGridRelease() : drumGridTouch(x, y, press); gDgShift = 0; return r; }
 	if (gPatView == 2) return tapeTouch(x, y, press, release);
@@ -7875,7 +7911,8 @@ static int themePickTouch(int x, int y) {   // 1 = picked or closed
 	gTheme = i; gThemePick = 0; gBrightSaveDue = 1; char m[32]; snprintf(m, sizeof(m), "THEME: %s", THEME_NAMES[i]); say(m); return 1;
 }
 static void drawBottomBody(int base, const u8* on, int helpOn, int latch);
-static void drawBottom(int base, const u8* on, int helpOn, int latch) { drawBottomBody(base, on, helpOn, latch); ddDraw(); kbDraw(); }
+static void drawSeStrip(void);
+static void drawBottom(int base, const u8* on, int helpOn, int latch) { drawBottomBody(base, on, helpOn, latch); if (gCurPage == 7 && gStepEd >= 0 && gPatView != 3 && !gPads && !gMixOn) drawSeStrip(); ddDraw(); kbDraw(); }
 static void drawBottomBody(int base, const u8* on, int helpOn, int latch) {
 	if (gThemePick) { drawThemePick(); return; }
 	if (gLs) { drawLs(); return; }
@@ -13384,8 +13421,7 @@ int main(void) {
 					if (ex) { int L = drumLongest(); gDcI = (gDcI + ex + L) % L; gDgPg = gDcI / 16; gDgFollow = 0; }
 					if (ey) { gDcR -= ey; if (gDcR < 0) gDcR = 0; if (gDcR > DG_ROWS - 1) gDcR = DG_ROWS - 1; gDgSel = gDcR; }   // (silent: moving the cursor doesn't play the drum)
 				} else if (mode == 1) {   // piano roll step editor: up / down = setting, left / right = value, B = done
-					if (ey) { int idx = 0, n = 0; for (int k = 0; k < 8; k++) if (SE_PAGE[gSeTab][k] >= 0) { if (SE_PAGE[gSeTab][k] == gSeSel) idx = n; n++; }
-						idx = (idx - ey + n) % n; for (int k = 0, m = 0; k < 8; k++) if (SE_PAGE[gSeTab][k] >= 0) { if (m == idx) gSeSel = SE_PAGE[gSeTab][k]; m++; } }
+					if (ey) { int idx = 0; for (int r = 0; r < SE_N; r++) if (SE_ORDER[r] == gSeSel) idx = r; idx = (idx - ey + SE_N) % SE_N; gSeSel = SE_ORDER[idx]; }   // every setting, in the top screen's order
 					if (ex) seSet(gSeSel, seGet(gSeSel) + ex);
 					if (kDown & KEY_B) { kDown &= ~KEY_B; gStepEd = -1; botDirty = 1; }
 				} else {   // drum step / SOUND editor
@@ -13840,6 +13876,7 @@ int main(void) {
 		if (gSlDrag >= 0 && prevTouch && !touching && xyTouch(gLastTX, gLastTY, 0, 1)) botDirty = 1;
 		if (xyGlideTick(dt) && xyShown()) botDirty = 1;
 		safeOptTick();
+		if (gStepEd >= 0) { static unsigned h0; unsigned h = (unsigned)gStepEd * 131 + gSeSel * 7 + gStepEdRow; for (int k = 0; k < SE_N; k++) h = h * 31 + (unsigned)seGet(k); if (h != h0) { h0 = h; topDirty = 1; } }   // the NOTE EDITOR on top follows every change
 		if (gMixOn && gMixSub == 0) { static int mf; if (++mf % 3 == 0) botDirty = 1; }   // the MIX meters move
 		{ int was = gMorphOk; morphTick(); if (gMorphOk && !was && xyShown()) botDirty = 1; }   // PATCH MORPH
 		if (!touching) {   // FOLLOW: the piano roll and the drum grid turn the page with the playhead

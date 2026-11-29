@@ -48,10 +48,8 @@ static void SCRIPT(int fr) {
 	if (fr >= 40 && fr < 80) { TOUCH = 1; TX = RX(0); TY = RY(48); }   // hold: step editor
 	if (fr == 80 && (gStepEd != 0 || gStepEdRow != 48)) fail("roll: holding a note should open its step (%d, %d)", gStepEd, gStepEdRow);
 	if (fr == 80 && !stepHasNote(0, 48)) fail("roll: holding shouldn't remove the note");
-	if (fr >= 82 && fr < 84) { TOUCH = 1; TX = 100; TY = SE_RY + 4 * SE_RH + 8; }   // ACCENT (NOTE tab, row 5): a tap flips it on
-	tap(fr, 85, 240, SE_TAB_Y + 5);                    // LOCKS tab
-	if (fr >= 87 && fr < 90) { TOUCH = 1; TX = 300; TY = SE_RY + 8; TY += (fr - 87) * 12; }   // CUTOFF all the way up; sliding down doesn't change row
-	if (fr >= 91 && fr < 94) { TOUCH = 1; TX = SE_TX + 33; TY = SE_RY + 4 * SE_RH + 8; }   // ROW EUCL ~3 for this pitch
+	if (fr == 82) { seSet(7, 1); seSet(3, 100); seSet(9, 3); gSeSel = 3; }   // ACCENT on, CUTOFF up, ROW EUCL 3 (the NOTE EDITOR's values; it's on the top screen)
+	if (fr == 85) shotTop("shots/seq_step_top.ppm");
 	if (fr == 96) {
 		shotBot("shots/seq_step.ppm");
 		if (gSeq[0].res != 0) fail("step editor: dragging down off CUTOFF shouldn't touch RES (%d)", gSeq[0].res);
@@ -64,7 +62,7 @@ static void SCRIPT(int fr) {
 		sqAllOff(); gLockCut = 0;
 		stepSetNote(3, 52, 1); gSeq[3].skip = 100; seqFireAt(3, 3, 0, 0); if (gSqNn) fail("PROB 0%%: the step shouldn't play"); gSeq[3].skip = 0; stepSetNote(3, 52, 0);
 	}
-	tap(fr, 98, 280, SE_Y + 2);                        // DONE
+	tap(fr, 98, 2 + 5 * 53 + 20, VEL_Y + 5);           // DONE (the strip under the roll)
 	if (fr == 101) { gSeq[0].pitch = 3; shotBot("shots/seq_locks.ppm"); gSeq[0].pitch = 0; }
 	if (fr == 100 && gStepEd >= 0) fail("DONE should close the step editor");
 	tap(fr, 101, BTN_X(1), XY_Y + 5);
