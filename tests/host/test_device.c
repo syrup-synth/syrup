@@ -59,7 +59,9 @@ static void SCRIPT(int fr) {
 	if (fr == 258) HD = KEY_SELECT;
 	if (fr == 260) { if (gStickMode != (sm0 + 1) % NSM) fail("SELECT + UP should step the circle pad mode (%d -> %d)", sm0, gStickMode); if (gSeqMode != 1) fail("SELECT + UP shouldn't stop playback"); { int st, ix; if (findPreset("SYRUP PAD", &st, &ix)) presetLoad(st, ix); } gXyMode = 8; }
 	static float mc0;
-	if (fr == 262) { if (!gMorphOk) fail("PATCH MORPH: corners should be captured"); mc0 = gCutoff; gMorphX = 1; gMorphY = 1; }
+	if (fr == 262) { if (!gMorphOk) fail("PATCH MORPH: corners should be captured"); mc0 = gCutoff;
+		if (!morphPickOpen(3)) fail("PATCH MORPH: a corner's name should open the patch list"); else { ddTouch(10, 25); if (strcmp(gMorph[3].name, PRESETS[gStyleCur][0].name)) fail("PATCH MORPH: picking should set that corner (%s)", gMorph[3].name); }
+		gMorphX = 1; gMorphY = 1; }
 	if (fr == 264) { float want = gMorph[3].cutoff; if (fabsf(gCutoff - want) > 0.01f) fail("PATCH MORPH: top right = the fourth patch (cutoff %.3f, want %.3f)", gCutoff, want); if (gV[0].active == 0 && 0) ; gMorphX = 0; gMorphY = 0; }
 	if (fr == 266) { if (fabsf(gCutoff - mc0) > 0.01f) fail("PATCH MORPH: bottom left = the patch again (%.3f, %.3f)", gCutoff, mc0); gXyMode = 0; gCtl = 1; gPageWant = 1; }
 	// L / R: the top tabs only (OSC > FILTER), not their sub pages

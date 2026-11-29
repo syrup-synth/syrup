@@ -5316,6 +5316,7 @@ static void drawHelp(void) {   // L / R flip the slides; any other button closes
 		 "                 (TAP AGAIN FOR THE NEXT VIEW)",
 		 "  XY PAD ....... WHAT IT MOVES IS WRITTEN ON IT",
 		 "                 MORPH: BLENDS 4 PATCHES",
+		 "                 (TAP A CORNER NAME: ITS PATCH)",
 		 "  ROW .......... OCT- OCT+ SCALE LATCH CHORD",
 		 "                 PLAY PANIC",
 		 "  KEYS ......... PLAY; LOWER ON A KEY = LOUDER",
@@ -7075,15 +7076,26 @@ static int xyShown(void) { return !gPads && !gModOn && !gGridOn && !gAddEdit && 
 // shapes, the mod matrix) come from the nearest corner. Notes keep playing through it. Browse to another patch: new corners
 static SPatch gMorph[4]; static int gMorphOk = 0, gMorphSt = -1, gMorphPre = -1, gMorphNear = -1; static float gMorphX = 0, gMorphY = 0, gMorphLx = -1, gMorphLy = -1;
 static int gTblDue;
+static int gMorphPick[4] = {-1, -1, -1, -1}, gMorphPickSt = -1, gMorphCorner = 1;   // corners you picked (tap a corner's name): a patch of this style; -1 = the next ones in the list
+static void morphCorner(int k) {   // corner k (1-3) from the list: the one picked, or the k-th after this patch
+	int st = gStyleCur, n = presetCount(st); if (gMorphPickSt != st) { gMorphPick[1] = gMorphPick[2] = gMorphPick[3] = -1; gMorphPickSt = st; }
+	int i = gMorphPick[k] >= 0 && gMorphPick[k] < n ? gMorphPick[k] : n > 0 ? (gPresetCur + k) % n : 0; SPatch* q = &gMorph[k];
+	if (st == NSTYLES - 1) { if (n > 0 && gUser[i].magic == PATCH_MAGIC) *q = gUser[i]; else *q = gMorph[0]; return; }
+	if (n <= 0) { *q = gMorph[0]; return; }
+	patchInit(q); PRESETS[st][i].fn(q); q->master *= PGAIN[st][i]; snprintf(q->name, sizeof(q->name), "%s", PRESETS[st][i].name);
+}
+static void ddMorph(int i) { (void)i; morphCorner(gMorphCorner); gMorphLx = gMorphLy = -1; gMorphNear = -1; }   // the blend again, with the new corner
+static int morphPickOpen(int k) {   // tap a corner's name: every patch of this style for it
+	static const char* nm[MAXPRE]; int st = gStyleCur, n = presetCount(st); if (st == NSTYLES - 1 || n <= 0) return 0;
+	for (int i = 0; i < n && i < MAXPRE; i++) nm[i] = PRESETS[st][i].name;
+	if (gMorphPickSt != st) { gMorphPick[1] = gMorphPick[2] = gMorphPick[3] = -1; gMorphPickSt = st; }
+	int cur = gMorphPick[k] >= 0 ? gMorphPick[k] : (gPresetCur + k) % n; gMorphCorner = k;
+	static const char* T[4] = {"", "MORPH: BOTTOM RIGHT", "MORPH: TOP LEFT", "MORPH: TOP RIGHT"};
+	gMorphPick[k] = cur; ddOpen(T[k], &gMorphPick[k], n < MAXPRE ? n : MAXPRE, nm, ddMorph); return 1;
+}
 static void morphCapture(void) {
 	patchCapture(&gMorph[0]);
-	int st = gStyleCur, n = presetCount(st);
-	for (int k = 1; k < 4; k++) {
-		int i = n > 0 ? (gPresetCur + k) % n : 0; SPatch* q = &gMorph[k];
-		if (st == NSTYLES - 1) { if (n > 0 && gUser[i].magic == PATCH_MAGIC) *q = gUser[i]; else *q = gMorph[0]; continue; }
-		if (n <= 0) { *q = gMorph[0]; continue; }
-		patchInit(q); PRESETS[st][i].fn(q); q->master *= PGAIN[st][i]; snprintf(q->name, sizeof(q->name), "%s", PRESETS[st][i].name);
-	}
+	for (int k = 1; k < 4; k++) morphCorner(k);
 	gMorphSt = gStyleCur; gMorphPre = gPresetCur; gMorphOk = 1; gMorphX = gMorphY = 0; gMorphLx = gMorphLy = -1; gMorphNear = 0;
 }
 static void morphTick(void) {   // main loop, under the voice lock
@@ -7281,6 +7293,10 @@ static int xyTouch(int x, int y, int press, int release) {   // 1 = redraw
 	int top = xyTop(), h = XY_Y + XY_H - top;
 	static int skip = 0;   // a touch that lands on the pad's bottom edge is someone reaching for the row below: it never moves the pad
 	if (release) { int r = gSlDrag >= 0; gSlDrag = -1; skip = 0; return r; }
+	if (press && gXyMode == 8 && gMorphOk && !gXyMenu) {   // PATCH MORPH: a corner's name picks its patch
+		int k = y < top + 14 ? (x < 140 ? 2 : x < 316 - XYB_W ? 3 : 0) : y >= top + h - 16 && x >= 180 ? 1 : 0;
+		if (k && morphPickOpen(k)) { skip = 1; return 1; }
+	}
 	if (press) skip = y >= XY_Y + XY_H - 8;
 	if (skip) return 0;
 	if (gXyMenu) {   // the dropdown takes the touch: a mode picks it, anywhere else closes it
