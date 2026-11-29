@@ -3909,7 +3909,11 @@ static void patchApply(const SPatch* p) {
 	if (gHeldN) for (int i = 0; i < gHeldN && n < 8; i++) keep[n++] = gHeld[i];   // keys / pads / LATCH
 	else if (gArpN && !gMidiHeldN) { for (int i = 0; i < gArpN && n < 8; i++) keep[n++] = gArpPool[i]; v = gArpVel; }
 	gHeldN = 0; if (!gMidiHeldN) gArpN = 0;
+	// CHORD is yours once you set it: a new patch keeps it (it used to take the patch's, so a latched or held chord came
+	// back as another chord, or none). Untouched, the patch's own CHORD comes in - except over notes still sounding
+	static int chordPatch = 0; int c = gChord, mine = gChord != chordPatch;
 	patchApplyRaw(p);
+	if (mine) { gChord = c; chordPatch = -1; } else if (n) { gChord = c; chordPatch = c; } else chordPatch = gChord;
 	if (gVoiceMode >= 3) return;
 	if (n) playSet(keep, n, v);
 	if (gMidiHeldN) midiRestrike();   // keys held on a MIDI controller: they sound on in the new patch, and their note-offs still end them
