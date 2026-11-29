@@ -817,7 +817,8 @@ static int gStrumVox = 2; static const char* STRUMVOX_NAMES[4] = {"2", "3", "4",
 // tracker's rows as they play, so the TRACKER view shows them too, not only the sequence
 static s16 gTrkLive[64][2]; static u8 gTrkLiveV[64][2]; static u32 gTrkLiveClk[64][2]; static float gTrkLivePh = 0; static u32 gTrkLiveN = 1000; static int gTrkLiveOn = 0;
 static int gSubBassNote = -1, gPadBassSub = 1; static const char* BASSSND_NAMES[4] = {"PATCH", "SUB OSC", "OSC A", "OSC B"};   // PAD BASS SOUND   // the pads' bass note right now: voiceOn makes it a SUB-only voice
-static float gMixOut = 1;   // MIX > MSTR: the synth's output on top of every patch's own level (it used to move the patch's MASTER: a patch change undid it, and a tap could drop a loud-set patch to a whisper)
+static float gMixOut = 1; static float gMtr[9];   // MIX meters: each part's level (as it leaves its fader), drums, MSTR
+static float gMtrAcc[3];   // MIX > MSTR: the synth's output on top of every patch's own level (it used to move the patch's MASTER: a patch change undid it, and a tap could drop a loud-set patch to a whisper)
 static float gPartLvl[3] = {1, 1, 1}, gPartSend[3] = {1, 1, 1}; static u8 gPartSolo[8];   // MIX: LEAD / CHORD / BASS levels and FX sends; solos (4 parts, 4 tape tracks)
 static int gSoloAny(void) { for (int i = 0; i < 8; i++) if (gPartSolo[i]) return 1; return 0; }
 static int gSeqPart = 0; static u8 gPartMute[4]; static int gDrMuteNow = 0;
@@ -1614,6 +1615,7 @@ static void voicesUpdate(float dt, float bend) {
 		{ int ar = 0; for (int m = 0; m < NMOD; m++) if (gMod[m].src != SRC_OFF && gMod[m].dst == DST_AMP) ar = 1;
 		  if (ar) { float am = modSum(DST_AMP, v); if (am < 0) am = 0; if (am > 1.5f) am = 1.5f; vg *= am; } }
 		if (!v->isEcho) noiseAmt += v->env * v->env * (0.35f + 0.65f * v->vel);
+		if (!v->isEcho && v->part >= 0 && v->part < 3) gMtrAcc[v->part] += vg * ((aLev + bLev) * 0.5f + 0.25f);   // MIX meter
 
 		for (int k = 0; k < v->nch; k++) {
 			int ch = v->ch[k], role = v->role[k]; if (ch < 0) continue;
@@ -1728,6 +1730,9 @@ static void voicesUpdate(float dt, float bend) {
 		CSND_SetVol(c, gThruOn ? 0 : csMono(vol), csSend(l, r)); any = 1;   // CHIP > FX: heard only through the DSP
 	}
 	if (gCsndOK && (any || gCsPend)) { gCsPend = 0; csndExecCmds(false); }
+	{ float dec = expf(-dt / 0.3f), sum = 0;   // MIX meters: peak, falling back over ~0.3 s
+	  for (int p = 0; p < 3; p++) { float a = gMtrAcc[p] * 0.5f; gMtrAcc[p] = 0; gMtr[p] = a > gMtr[p] ? a : gMtr[p] * dec; sum += gMtr[p]; }
+	  gMtr[3] *= dec; sum += gMtr[3]; gMtr[8] = sum > gMtr[8] ? sum : gMtr[8] * dec; }
 }
 
 // ---------------------------------------------------------------- DSP effect buses (aux 0 = reverb, aux 1 = ping-pong delay)
@@ -7387,7 +7392,7 @@ static void drawHwView(void) {   // HARDWARE: what the sensors read right now, a
 	if (gCamOn && gCamImg) {
 		for (int y = 0; y < 60; y++) for (int x = 0; x < 80; x++) { u16 p = gCamImg[(y * 2) * 160 + x * 2]; px(cx + 32 + x, cy + y, (u8)((p >> 11) << 3), (u8)(((p >> 5) & 63) << 2), (u8)((p & 31) << 3)); }
 		outline(cx + 31, cy - 1, 82, 62, RGB3(TH->line));
-	} else { outline(cx + 31, cy - 1, 82, 62, RGB3(TH->grid)); text(cx + 40, cy + 26, "CAMERA OFF", 1, RGB3(TH->dim)); }
+	} else { outline(cx + 31, cy - 1, 82, 62, RGB3(TH->grid)); text(cx + 72 - 40, cy + 26, "CAMERA OFF", 1, RGB3(TH->dim)); }
 }
 static void keyColor(const u8* lo, const u8* hi, float t, u8* out) { t = t < 0 ? 0 : t > 1 ? 1 : t; for (int k = 0; k < 3; k++) out[k] = (u8)(lo[k] + (hi[k] - lo[k]) * t); }
 // SEQ STRIP: while the sequencer plays, a thin bar over the keyboard on every page: one segment per step (swing
@@ -8749,7 +8754,7 @@ static int tapeTouch(int x, int y, int press, int release) {
 }
 // ---- MIX: a strip per part - LEAD, CHORD, BASS (their own FX send: how much goes through the master FX / the effect
 // buses), DRUMS, the 4 TAPE tracks - and the MASTER. Level faders, M(ute) and S(olo). Sub-tab TAPE: the tape recorder.
-static int gMixSub = 0, gMixDrag = -1, gMixDragK = 0;
+static int gMixSub = 0, gMixDrag = -1, gMixDragK = 0, gMixY0 = 0; static float gMixT0 = 0;
 #define NMIXS 9
 static const char* MIX_NAMES[NMIXS] = {"LEAD", "CHRD", "BASS", "DRUM", "T1", "T2", "T3", "T4", "MSTR"};
 static const u8 MIX_COL[NMIXS][3] = {{85, 255, 255}, {255, 85, 255}, {255, 255, 85}, {85, 255, 85}, {230, 150, 90}, {230, 150, 90}, {230, 150, 90}, {230, 150, 90}, {220, 224, 235}};
@@ -8758,7 +8763,23 @@ static const u8 MIX_COL[NMIXS][3] = {{85, 255, 255}, {255, 85, 255}, {255, 255, 
 #define MX_SY 166
 #define MX_BY 180
 static float* mixLvl(int k) { return k < 3 ? &gPartLvl[k] : k == 3 ? &gDrumLevel : k < 8 ? &gTpLevel[k - 4] : &gMixOut; }
-static float mixMax(int k) { return k == 8 ? 1.5f : k == 3 ? 1.0f : k < 3 ? 1.5f : 1.0f; }
+static int mixBoost(int k);
+static float mixMax(int k) { return mixBoost(k) ? 2.0f : 1.0f; }
+// MIX faders, like a desk's: positions in dB, not volume - unity (0 dB) three quarters up with +6 above it for the parts and
+// MSTR (drums and tape: 0 dB at the top), -60 near the bottom, off at the very bottom. They move by how far you drag, not to where you touch
+static int mixBoost(int k) { return k < 3 || k == 8; }
+static float fadDb(float t, int boost) {   // position > dB (-100 = off)
+	static const float P[6] = {0, 0.05f, 0.25f, 0.5f, 0.75f, 1}, B[6] = {-100, -60, -30, -12, 0, 6}, Q[5] = {0, 0.05f, 0.3f, 0.6f, 1}, C[5] = {-100, -60, -30, -12, 0};
+	const float* x = boost ? P : Q, * y = boost ? B : C; int n = boost ? 6 : 5;
+	if (t <= x[0] + 0.0001f) return -100;
+	for (int i = 1; i < n; i++) if (t <= x[i]) { if (i == 1) return y[1]; return y[i - 1] + (y[i] - y[i - 1]) * (t - x[i - 1]) / (x[i] - x[i - 1]); }
+	return y[n - 1];
+}
+static float dbFad(float db, int boost) {   // dB > position
+	if (db <= -99) return 0; float lo = 0, hi = 1; for (int i = 0; i < 24; i++) { float m = (lo + hi) * 0.5f; if (fadDb(m, boost) < db) lo = m; else hi = m; } return (lo + hi) * 0.5f;
+}
+static float ampFad(float a, int boost) { return a <= 0.001f ? 0 : dbFad(20 * log10f(a), boost); }
+static float fadAmp(float t, int boost) { float db = fadDb(t, boost); return db <= -99 ? 0 : powf(10, db / 20); }
 static int mixMuted(int k) { return k < 4 ? gPartMute[k] : k < 8 ? gTpMute[k - 4] : 0; }
 // vertical: a wide bar per part (a bar chart you drag), the value on the bar, M S under it; LEVELS / FX SEND / TAPE tabs
 #define MXV_T 62
@@ -8776,9 +8797,17 @@ static void drawMixer(void) {
 		int x = k * w, cx = x + w / 2; const u8* c = MIX_COL[k]; int off = mixMuted(k) || (solo && k < 8 && !gPartSolo[k]);
 		static const char* SN[3] = {"SYNTH", "CHORD", "BASS"}; const char* nm = gMixSub == 1 ? SN[k] : MIX_NAMES[k];
 		text(cx - (int)strlen(nm) * 4, 42, nm, 1, off ? c[0] / 3 : c[0], off ? c[1] / 3 : c[1], off ? c[2] / 3 : c[2]);
-		float t = gMixSub == 1 ? gPartSend[k] : *mixLvl(k) / mixMax(k); if (t > 1) t = 1; if (t < 0) t = 0;
-		char v[8]; snprintf(v, sizeof(v), "%d", (int)lroundf(gMixSub == 1 ? t * 100 : *mixLvl(k) * 100));   // levels: 100 = as it comes (parts and MSTR go to 150)
-		vfader(cx, MXV_T, MXV_B, w - 6, t, 0, gMixSub == 1 ? A : c, off, v);
+		int bo = mixBoost(k); float t = gMixSub == 1 ? gPartSend[k] : ampFad(*mixLvl(k), bo); if (t > 1) t = 1; if (t < 0) t = 0;
+		char v[8]; if (gMixSub == 1) snprintf(v, sizeof(v), "%d", (int)lroundf(t * 100)); else { float db = fadDb(t, bo); if (db <= -99) snprintf(v, sizeof v, "OFF"); else snprintf(v, sizeof(v), "%+d", (int)lroundf(db)); if (fabsf(db) < 0.5f) snprintf(v, sizeof v, "0"); }   // dB, like a desk
+		vfader(cx, MXV_T, MXV_B, w - 10, t, 0, gMixSub == 1 ? A : c, off, v);
+		if (gMixSub == 0) {
+			int u = MXV_B - (int)((MXV_B - MXV_T) * dbFad(0, bo)); rect(cx - (w - 10) / 2 - 3, u, 2, 1, RGB3(TH->txt)); rect(cx + (w - 10) / 2 + 1, u, 2, 1, RGB3(TH->txt));   // the 0 dB mark
+			if (k < 4 || k == 8) {   // the meter, beside the fader
+				float m = k < 4 && (mixMuted(k) || (solo && !gPartSolo[k])) ? 0 : gMtr[k], mt = ampFad(m, 0); int mx = cx + (w - 10) / 2 + 3, H = MXV_B - MXV_T, mh = (int)(H * mt);
+				rect(mx, MXV_T, 3, H, RGB3(TH->pad));
+				if (mh > 0) { int y6 = MXV_B - (int)(H * dbFad(-6, 0)); for (int yy = MXV_B - mh; yy < MXV_B; yy++) { u8 r_ = yy < MXV_T + 2 && m >= 0.99f ? 255 : yy < y6 ? 255 : 90, g_ = yy < MXV_T + 2 && m >= 0.99f ? 60 : yy < y6 ? 200 : 220, b_ = 80; rect(mx, yy, 3, 1, r_, g_, b_); } }
+			}
+		}
 		if (k < 8 && gMixSub == 0) {
 			int m = mixMuted(k), so = gPartSolo[k], bw = (w - 6) / 2;
 			rrect(cx - bw - 1, MXV_BY, bw, 16, 4, m ? 255 : TH->pad[0], m ? 80 : TH->pad[1], m ? 80 : TH->pad[2]); text(cx - bw / 2 - 5, MXV_BY + 4, "M", 1, RGB3(m ? TH->ink : TH->dim));
@@ -8800,11 +8829,11 @@ static int mixTouch(int x, int y, int press, int release) {   // 1 = redraw
 			return 1;
 		}
 		if (y < MXV_T - 14 || y > MXV_B + 6) return 0;
-		gMixDrag = k;
+		gMixDrag = k; gMixY0 = y; gMixT0 = gMixSub == 1 ? gPartSend[k] : ampFad(*mixLvl(k), mixBoost(k)); return 0;   // grab: nothing moves until you drag
 	}
-	float t = vfaderT(y, MXV_T, MXV_B);
+	float t = gMixT0 + (gMixY0 - y) / (float)(MXV_B - MXV_T); t = t < 0 ? 0 : t > 1 ? 1 : t;
 	if (gMixSub == 1) { gPartSend[k] = t; gSeqSaveDue = 1; return 1; }
-	*mixLvl(k) = t * mixMax(k); { float u = 1.0f / mixMax(k); if (k != 3 && k < 4 && fabsf(t - u) < 0.03f) *mixLvl(k) = 1; if (k == 8 && fabsf(t - u) < 0.03f) *mixLvl(k) = 1; }   // a catch at 100
+	{ int bo = mixBoost(k); float u = dbFad(0, bo); if (fabsf(t - u) < 0.02f) t = u; *mixLvl(k) = t == u ? 1 : fadAmp(t, bo); }   // a catch at 0 dB
 	if (k >= 4 && k < 8) tapeVol(k - 4); if (k == 3) gEdited = 1; if (k < 3) gSeqSaveDue = 1;
 	return 1;
 }
@@ -10752,6 +10781,7 @@ static int drumFadeTick(void) {   // audio thread, each 5 ms frame: fading chann
 	return any;
 }
 static void drumHit(int d, float vel) {   // from the audio thread (voice lock held)
+	{ float a = vel * gDrumLevel * 0.7f; if (a > gMtr[3]) gMtr[3] = a; }   // MIX meter
 	if (gClkSilent) return;
 	if (gOnsetHook) gOnsetHook(10 + d, 0);
 	if (gDrMuteNow) return;
@@ -12051,7 +12081,7 @@ static void partSnapSet(const PartSnap* q) {
 	for (int i = 0; i < CT_N; i++) { gCtDeg[i] = q->ct[i] >= 0 && q->ct[i] < 7 ? q->ct[i] : -1; gCtLen[i] = q->cl[i] ? q->cl[i] : 1; gCtQ[i] = q->cq[i] < NCTQ ? q->cq[i] : 0; }
 	for (int i = 0; i < 16; i++) { char c = q->line[i]; gBassUser[i] = strchr("R357O-_", c) && c ? c : '-'; } gBassUser[16] = 0;
 	for (int i = 0; i < 4; i++) gPartMute[i] = q->mute[i] ? 1 : 0;
-	for (int i = 0; i < 3; i++) { gPartLvl[i] = q->lvl[i] >= 0 && q->lvl[i] <= 1.5f ? q->lvl[i] : 1; gPartSend[i] = q->send[i] >= 0 && q->send[i] <= 1 ? q->send[i] : 1; }
+	for (int i = 0; i < 3; i++) { gPartLvl[i] = q->lvl[i] >= 0 && q->lvl[i] <= 2.0f ? q->lvl[i] : 1; gPartSend[i] = q->send[i] >= 0 && q->send[i] <= 1 ? q->send[i] : 1; }
 	gCtArp = q->arp[0] < NCARP ? q->arp[0] : 0; gCtArpRate = q->arp[1] < NCARPR ? q->arp[1] : 2; gCtArpOct = q->arp[2] < 3 ? q->arp[2] : 0;
 }
 static void drawRollChords(void) {
@@ -13805,6 +13835,7 @@ int main(void) {
 		if (gSlDrag >= 0 && prevTouch && !touching && xyTouch(gLastTX, gLastTY, 0, 1)) botDirty = 1;
 		if (xyGlideTick(dt) && xyShown()) botDirty = 1;
 		safeOptTick();
+		if (gMixOn && gMixSub == 0) { static int mf; if (++mf % 3 == 0) botDirty = 1; }   // the MIX meters move
 		{ int was = gMorphOk; morphTick(); if (gMorphOk && !was && xyShown()) botDirty = 1; }   // PATCH MORPH
 		if (!touching) {   // FOLLOW: the piano roll and the drum grid turn the page with the playhead
 			if (gRollFollow && gSeqPlaying && gSeqPos >= 0 && gSeqPos / ROLL_VIEW != gRollPg) { gRollPg = gSeqPos / ROLL_VIEW; if (gGridOn) botDirty = 1; }
