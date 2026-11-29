@@ -35,7 +35,7 @@ static void SCRIPT(int fr) {
 	tap(fr, 5, 5 * 320 / 8 + 20, 8);   // SEQ chip
 	if (fr == 8 && !gGridOn) fail("SEQ chip should open the piano roll");
 	tap(fr, 10, BTN_X(1), XY_Y + 5);                  // PAT
-	tap(fr, 13, 4 + 63 + 30, PV_Y + 33);              // CLEAR
+	tap(fr, 13, 4 + 5 * 52 + 25, PV_Y + 33);          // CLEAR
 	if (fr == 15) { for (int i = 0; i < NSTEP; i++) if (gSeq[i].n) { fail("CLEAR left notes"); break; } if (!gPatView) fail("PAT should open the pattern view"); }
 	tap(fr, 17, BTN_X(1), XY_Y + 5);                  // back to the roll
 	if (fr == 19) gRollLow = 46;
@@ -68,15 +68,14 @@ static void SCRIPT(int fr) {
 	if (fr == 101) { gSeq[0].pitch = 3; shotBot("shots/seq_locks.ppm"); gSeq[0].pitch = 0; }
 	if (fr == 100 && gStepEd >= 0) fail("DONE should close the step editor");
 	tap(fr, 101, BTN_X(1), XY_Y + 5);
-	tap(fr, 104, 4 + 30, PV_Y + 33);                  // COPY>
+	tap(fr, 104, 4 + 4 * 52 + 25, PV_Y + 33);         // COPY>
 	if (fr == 106) { if (gPatCur != 1) fail("COPY> should move to pattern B (%d)", gPatCur); else if (!stepHasNote(0, 48)) fail("COPY> should copy the notes"); }
-	tap(fr, 108, 4 + 63 + 30, PV_Y + 33);             // CLEAR B
-	tap(fr, 110, 4 + 3 * 63 + 30, PV_Y + 33);         // +ADD B
+	tap(fr, 108, 4 + 5 * 52 + 25, PV_Y + 33);         // CLEAR B
+	tap(fr, 110, 4 + 1 * 52 + 25, PV_Y + 33);         // SONG (an empty chain starts with B)
 	tap(fr, 112, 4 + 5, PV_Y + 15);                   // pattern A
 	if (fr == 114 && gPatCur != 0) fail("tapping A should switch to it (%d)", gPatCur);
 	if (fr == 114 && !stepHasNote(0, 48)) fail("pattern A lost its notes after switching back");
-	tap(fr, 116, 4 + 3 * 63 + 30, PV_Y + 33);         // +ADD A
-	tap(fr, 118, 4 + 2 * 63 + 30, PV_Y + 33);         // SONG on
+	tap(fr, 116, 4 + 2 * 52 + 25, PV_Y + 33);         // +ADD A
 	if (fr == 120) { shotBot("shots/seq_patterns.ppm"); if (gSongLen != 2 || gSong[0] != 1 || gSong[1] != 0 || !gSongOn) fail("song chain should be B A (len %d)", gSongLen); gSeqMode = 1; }
 	if (fr == 130) songA = gPatCur;
 	if (fr == 130 + 150) songB = gPatCur;

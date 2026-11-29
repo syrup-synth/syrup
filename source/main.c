@@ -2731,6 +2731,7 @@ static u8 gSong[NSONG]; static int gSongLen = 0, gSongPos = 0, gSongOn = 0, gSon
 static u8 gRowLen[8], gRowHits[8], gRowRot[8], gRowNote[8];
 static unsigned gSeqClock = 0;   // steps since PLAY: polymeter rows count from this
 // PREROLL + CLICK: a count-in before TAPE REC and live sequencer REC (clicks on the second chip: never on tape)
+static const char* SONGEND_NAMES[2] = {"STOP", "AGAIN"};
 static const char* PRE_NAMES[4] = {"OFF", "1 BAR", "2 BARS", "ON NOTE"}; /* ON NOTE: live REC waits, stopped, for the first note */ static const char* CLICK_NAMES[4] = {"OFF", "COUNT-IN", "RECORDING", "ALWAYS"};
 // CLICK (the metronome): COUNT-IN only, RECORDING = the count-in and while the tape or live REC records, ALWAYS =
 // whenever the sequence or the drums run. It plays on the second chip's own output, so it is never on the tape.
@@ -4261,7 +4262,7 @@ static Param P_PLAY[] = {
 	PE("ARP RATE", &gArpRate, 6, RATE_NAMES, 0), PE("SEQ RATE", &gSeqRate, 3, SEQRATE_NAMES, 0), PE("SEQ KEYS", &gSeqKeys, 2, SEQKEYS_NAMES, 0), PF("PAD MORPH", &gPadMorph, 0, 1, 0.05f, "S", 0), PE("PAD BASS SOUND", &gPadBassSub, 4, BASSSND_NAMES, 0), PE("ROLL SCALE", &gRollScale, 3, RSC_NAMES, 0), PE("STRUM NOTES", &gStrumScale, 2, STRN_NAMES, 0), PE("STRUM VOICES", &gStrumVox, 4, STRUMVOX_NAMES, 0), PE("ROOT", &gRoot, 12, NOTE_NAMES, D_SCALE), PE("SCALE", &gScale, NSCALES, SCALE_NAMES, D_SCALE),
 	PF("SEQ GATE", &gSeqGate, 0.1f, 1, 0.05f, "%", 0), PI_("ARP OCTAVES", &gArpOct, 1, 4, 0), PF("ARP GATE", &gArpGate, 0.1f, 1, 0.05f, "%", 0), PF("ARP STRUM", &gArpStrum, 0, 150, 5, "MS", 0),
 	PE("RIFF CHORDS", &gRiffChords, 2, RIFFC_NAMES, 0), PE("WT ARP", &gWtArp, 5, WTARP_NAMES, 0), PI_("WT STEPS", &gWtArpSteps, 2, 16, 0), PF("WT DEPTH", &gWtArpDepth, 0, 1, 0.05f, "%", 0), PE("WT ARP OSC", &gWtArpOsc, 3, WTARPOSC_NAMES, 0),
-	PE("STRUM DIR", &gArpStrumDir, NSTRD, STRUMDIR_NAMES, 0), PE("REC QUANT", &gRecQ, 4, RQ_NAMES, 0), PE("PREROLL", &gPreroll, 4, PRE_NAMES, 0), PE("SONG LOOP", &gSongLoop, 2, ONOFF, 0), PE("CLICK", &gClick, 4, CLICK_NAMES, 0), PF("CLICK LEVEL", &gClickLevel, 0, 1, 0.05f, "%", 0), PI_("TAPE ALIGN", &gTapeAlign, -50, 50, 0), PE("TAPE DRUMS", &gTapeDrums, 2, ONOFF, 0),
+	PE("STRUM DIR", &gArpStrumDir, NSTRD, STRUMDIR_NAMES, 0), PE("REC QUANT", &gRecQ, 4, RQ_NAMES, 0), PE("PREROLL", &gPreroll, 4, PRE_NAMES, 0), PE("SONG END", &gSongLoop, 2, SONGEND_NAMES, 0), PE("CLICK", &gClick, 4, CLICK_NAMES, 0), PF("CLICK LEVEL", &gClickLevel, 0, 1, 0.05f, "%", 0), PI_("TAPE ALIGN", &gTapeAlign, -50, 50, 0), PE("TAPE DRUMS", &gTapeDrums, 2, ONOFF, 0),
 	PE("SHAKE QUANT", &gShakeQ, 3, SHQ_NAMES, 0), PE("TAP REC", &gTapRec, 3, TAPR_NAMES, 0),
 	PEND};
 static Param P_VIS[] = {
@@ -5161,7 +5162,7 @@ static void drawTop(int page, int sel, int oct, int latch) {
 		frame(4, 30, 196, 194);
 		drawPartsHead(10, 34, 186);   // PARTS: the four lanes over four bars
 		if (gSongOn && gSongLen) snprintf(s, sizeof(s), "%s %s  SONG %d/%d", NOTE_NAMES[gRoot], SCALE_NAMES[gScale], gSongPos + 1, gSongLen);
-		else snprintf(s, sizeof(s), "%s %s  PAT %c  %s", NOTE_NAMES[gRoot], SCALE_NAMES[gScale], 'A' + gPatCur, gSeqPlaying ? "PLAY" : "STOP");
+		else snprintf(s, sizeof(s), "%s %s  LOOP %c  %s", NOTE_NAMES[gRoot], SCALE_NAMES[gScale], 'A' + gPatCur, gSeqPlaying ? "PLAY" : "STOP");
 		text(10, 80, s, 1, gSeqPlaying ? VAL : DIM);
 		if (gSeqPart == 1 || gSeqPart == 2) drawPartTopInfo(); else drawRollChords();
 	} else if (page == 1 || page == 2) {
@@ -5761,11 +5762,11 @@ static void drawPatView(void) {
 		char c[2] = {(char)('A' + i), 0}; const u8* tc = cur ? TH->ink : patUsed(i) ? TH->val : TH->tabTxt; text(x + 5, y + 3, c, 1, tc[0], tc[1], tc[2]);
 		if (gPatLock[i]) { rectP(x + 12, y + 1, 4, 4, TH->warn); }   // locked: a corner mark
 	}
-	static const char* PB[5] = {"COPY>", "CLEAR", "SONG", "+ADD", "<DEL"};
-	for (int i = 0; i < 5; i++) {
-		int x = 4 + i * 63, y = PV_Y + 28, lit = i == 2 && gSongOn;
-		rectP(x, y, 59, 14, lit ? TH->keyOn : TH->tab); const u8* tc = lit ? TH->ink : TH->tabTxt;
-		text(x + 30 - (int)strlen(PB[i]) * 4, y + 3, PB[i], 1, tc[0], tc[1], tc[2]);
+	static const char* PB[6] = {"LOOP", "SONG", "+ADD", "<DEL", "COPY>", "CLEAR"};   // LOOP | SONG: what PLAY plays (the pattern you're on, over and over - or the chain below)
+	for (int i = 0; i < 6; i++) {
+		int x = 4 + i * 52, y = PV_Y + 28, lit = (i == 0 && !gSongOn) || (i == 1 && gSongOn), off = !gSongOn && (i == 2 || i == 3);
+		rectP(x, y, 50, 14, lit ? TH->keyOn : TH->tab); const u8* tc = lit ? TH->ink : off ? TH->dim : TH->tabTxt;
+		text(x + 25 - (int)strlen(PB[i]) * 4, y + 3, PB[i], 1, tc[0], tc[1], tc[2]);
 	}
 	{ static const char* PTB[4] = {"REV", "ROT", "HUM", "LOCK"};
 		for (int i = 0; i < 4; i++) { int x = 130 + i * 47, lk = i == 3 && gPatLock[gPatCur]; rectP(x, PV_TOOLS_Y, 44, 14, lk ? TH->warn : TH->tab); const u8* tc = lk ? TH->ink : TH->tabTxt; text(x + 22 - (int)strlen(PTB[i]) * 4, PV_TOOLS_Y + 3, PTB[i], 1, tc[0], tc[1], tc[2]); } }
@@ -5773,9 +5774,12 @@ static void drawPatView(void) {
 	if (gUndoOk) { rectP(4, PV_TOOLS_Y, 122, 14, TH->tab); char u[20]; snprintf(u, sizeof(u), "UNDO (PAT %c)", 'A' + gUndoIdx); text(65 - (int)strlen(u) * 4, PV_TOOLS_Y + 3, u, 1, RGB3(TH->tabTxt)); }   // takes back the last ACID / CLEAR
 	for (int i = 0; i < NSONG; i++) {
 		int x = 4 + (i % 16) * 19, y = PV_SONG_Y + (i / 16) * PV_SONG_H, has = i < gSongLen, cur = has && gSongOn && gSeqPlaying && i == gSongPos;
-		rectP(x, y, 17, PV_SONG_H - 1, cur ? TH->keyOn : has ? TH->pad : TH->bg); outline(x, y, 17, PV_SONG_H - 1, RGB3(TH->grid));
-		if (has) { char c[2] = {(char)('A' + gSong[i]), 0}; const u8* tc = cur ? TH->ink : TH->txt; text(x + 5, y + 1, c, 1, tc[0], tc[1], tc[2]); }
+		rectP(x, y, 17, PV_SONG_H - 1, cur ? TH->keyOn : has && gSongOn ? TH->pad : TH->bg); outline(x, y, 17, PV_SONG_H - 1, RGB3(TH->grid));
+		if (has) { char c[2] = {(char)('A' + gSong[i]), 0}; const u8* tc = cur ? TH->ink : gSongOn ? TH->txt : TH->dim; text(x + 5, y + 1, c, 1, tc[0], tc[1], tc[2]); }
+		if (i == gSongLen && gSongOn && i < NSONG) { text(x + 5, y + 1, gSongLoop ? "@" : "|", 1, RGB3(TH->dim)); }   // the end: @ loops back, | stops
 	}
+	{ const char* h = gSongOn ? (gSongLen ? (gSongLoop ? "SONG: CHAIN, THEN AGAIN (TAP SONG: END)" : "SONG: CHAIN, THEN STOP (TAP SONG: END)") : "SONG: +ADD = THIS PATTERN ONTO THE END") : "LOOP: PATTERN %c OVER AND OVER";
+	  char m[48]; snprintf(m, sizeof m, h, 'A' + gPatCur); text(4, PV_TAPE_Y + 24, m, 1, RGB3(TH->dim)); }
 }
 // pattern tools: REV (back to front, long notes end where they started), ROT (one step later, wraps), HUM (velocity +-20 %, nudge +-10 %)
 static void patReverse(void) {
@@ -5808,8 +5812,8 @@ static void patViewTouch(int x, int y) {   // on press
 	if (y >= PV_Y + 10 && y < PV_Y + 24) {
 		int i = (x - 4) / 19; if (i < 0 || i >= NPAT) return;
 		if (gSeqPlaying && !gSongOn && i != gPatCur) { gPatNext = i; char m[40]; snprintf(m, sizeof(m), "PATTERN %c NEXT (AT THE END OF THIS ONE)", 'A' + i); say(m); }
-		else if (!gSongOn) { patSwitch(i); gPatNext = -1; }
-		else say("SONG IS ON: IT PICKS THE PATTERNS");
+		else if (!gSongOn || !gSeqPlaying) { patSwitch(i); gPatNext = -1; }   // (SONG, stopped: pick one to edit; PLAY starts the chain from its top)
+		else say("SONG IS PLAYING: IT PICKS THE PATTERNS (LOOP: YOU DO)");
 		return;
 	}
 	if (y >= PV_TOOLS_Y && y < PV_TOOLS_Y + 14 && x >= 130) {
@@ -5828,15 +5832,18 @@ static void patViewTouch(int x, int y) {   // on press
 		return;
 	}
 	if (y >= PV_Y + 28 && y < PV_Y + 42) {
-		int b = (x - 4) / 63;
+		int b = (x - 4) / 52;
+		if (b == 0) { if (gSongOn) { gSongOn = 0; say("LOOP: PLAY LOOPS THE PATTERN YOU'RE ON"); } return; }
+		if (b == 1) { if (!gSongOn) { gSongOn = 1; if (!gSongLen) { gSong[0] = gPatCur; gSongLen = 1; } say(gSongLoop ? "SONG: PLAY RUNS THE CHAIN, THEN AGAIN" : "SONG: PLAY RUNS THE CHAIN, THEN STOPS"); }
+			else { static const char* const EN[2] = {"SONG END: STOP", "SONG END: PLAY AGAIN"}; ddOpen("AT THE END OF THE SONG", &gSongLoop, 2, EN, NULL); } return; }
+		if (b == 2) { if (!gSongOn) { say("SONG FIRST: THEN +ADD BUILDS THE CHAIN"); return; } if (gSongLen < NSONG) gSong[gSongLen++] = gPatCur; return; }
+		if (b == 3) { if (gSongOn && gSongLen > 0) gSongLen--; return; }
+		b -= 4;
 		if (b == 0) {   // copy into the next pattern and go there
 			int to = (gPatCur + 1) % NPAT; patStore(); gPat[to] = gPat[gPatCur]; int from = gPatCur; patSwitch(to); gPatNext = -1;
 			char m[40]; snprintf(m, sizeof(m), "PATTERN %c COPIED TO %c", 'A' + from, 'A' + to); say(m);
 		}
 		if (b == 1) { undoMark(); seqClear(); gSeqLen = 16; gSeqBase = gridNote(0); say("PATTERN CLEARED"); }
-		if (b == 2) { gSongOn = !gSongOn; if (gSongOn && !gSongLen) { gSong[0] = gPatCur; gSongLen = 1; } say(gSongOn ? "SONG ON: PLAYS THE CHAIN BELOW" : "SONG OFF: PLAYS ONE PATTERN"); }
-		if (b == 3 && gSongLen < NSONG) gSong[gSongLen++] = gPatCur;
-		if (b == 4 && gSongLen > 0) gSongLen--;
 		return;
 	}
 	if (y >= PV_SONG_Y && y < PV_SONG_Y + 4 * PV_SONG_H) {   // a song slot: play from there
@@ -13142,7 +13149,7 @@ int main(void) {
 		WHERE("WAKE"); wakeTick();
 		if (gSongEndReq) { gSongEndReq = 0;
 			if (gTapeRec >= 0 && gTapeState >= 3) { if (!gTapeLen) gTapeRecLen = gTapePos - gTapePos % 2; tapeRecStop(1); }   // a take the length of the song: the song ending is the take ending (keep it)
-			else if (gSeqMode == 1) transportToggle(); gSongPos = 0; say("SONG END (SONG LOOP: OFF)"); }   // the song ran out: stop and rewind
+			else if (gSeqMode == 1) transportToggle(); gSongPos = 0; say("END OF THE SONG"); }   // the song ran out: stop and rewind
 		{ static int lb = -1; int b = recAny() ? (int)((osGetTime() / 250) & 1) : gSeqPlaying ? -2 : -1; if (b != lb) { topDirty = botDirty = 1; lb = b; } }   // REC / MIC blink
 		WHERE("VOICE LOCK"); LightLock_Lock(&gVoiceLock);   // audio state below; released before drawing
 		WHERE("MOTION / CAMERA"); BREATHE();
