@@ -3919,6 +3919,7 @@ static void patchApply(const SPatch* p) {
 	static int chordPatch = 0; int c = gChord, mine = gChord != chordPatch;
 	patchApplyRaw(p);
 	if (mine) { gChord = c; chordPatch = -1; } else if (n) { gChord = c; chordPatch = c; } else chordPatch = gChord;
+	{ float rm = 0.12f / (gEnv1.r + 0.0005f); if (rm < 1) for (int i = 0; i < NVS; i++) if (gV[i].active && !gV[i].isEcho && gV[i].stage == 4 && (gV[i].relMul <= 0 || gV[i].relMul > rm)) gV[i].relMul = rm; }   // the last patch's notes go in ~120 ms: they used to ring on with the new patch's long release, piling up under a latched chord
 	if (gVoiceMode >= 3) return;
 	if (n) playSet(keep, n, v);
 	if (gMidiHeldN) midiRestrike();   // keys held on a MIDI controller: they sound on in the new patch, and their note-offs still end them
