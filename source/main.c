@@ -8465,22 +8465,30 @@ static void tapeStopPlay(void) {
 }
 // TAPE SEQUENCER: the tape tracks as samples. A row per track, 16 steps on the sequencer's 16ths; a hit plays the track from
 // its top, once (the next hit on that row cuts it). A track with any hits is a sample: it no longer loops with the tape
-static u8 gTsq[NTRK][16]; static int gTsqSaveDue = 0;
-static int tsqUsed(int t) { for (int i = 0; i < 16; i++) if (gTsq[t][i]) return 1; return 0; }
-static void tsqHit(int t, float vel) {   // audio thread (voice lock held), or a tap
-	if (!gCsndOK || !gTapePlay || !gTpHave[t] || gTapeCh[t * 2 + 1] < 0) return;
-	if (gTpMute[t] || (gSoloAny() && !gPartSolo[4 + t])) return;
+#define TSQ_N 64   // four bars of 16ths, like the other sequencers
+static u8 gTsq[NTRK][TSQ_N]; static int gTsqSaveDue = 0, gTsqBars = 1, gTsqPg = 0, gTsqFollow = 1;   // gTsqBars: 1 / 2 / 4
+static int tsqUsed(int t) { for (int i = 0; i < TSQ_N; i++) if (gTsq[t][i]) return 1; return 0; }
+static float gTsqPend[NTRK];   // a hit waiting a tick: the channel was stopped first (a stop and a start in one batch lost the start
+                                // on a channel still finishing: a 1-bar take hit every bar played every OTHER bar)
+static void tsqStart(int t, float vel) {
 	u32 l = (u32)(gTpLevel[t] * TAPE_GAIN * vel * 0x8000); if (l > 0xFFFF) l = 0xFFFF;
 	for (int k = 0; k < 2; k++) {
 		int c = gTapeCh[t * 2 + k]; float sp = TSPD[gTpSpd[t]];
 		u32 flags = SOUND_FORMAT_ADPCM | SOUND_ONE_SHOT | SOUND_LINEAR_INTERP | SOUND_ENABLE | SOUND_CHANNEL(c) | (CSND_TIMER((int)lroundf(32728 * sp)) << 16);
-		CSND_SetPlayState(c, 0); CSND_SetAdpcmState(c, 0, 0, 0); CSND_SetAdpcmState(c, 1, 0, 0); CSND_SetAdpcmReload(c, false);
+		CSND_SetAdpcmState(c, 0, 0, 0); CSND_SetAdpcmState(c, 1, 0, 0); CSND_SetAdpcmReload(c, false);
 		CSND_SetChnRegs(flags, osConvertVirtToPhys(gTp[t][k]), osConvertVirtToPhys(gTp[t][k]), gTapeLen / 2, csMono(k ? l << 16 : l), 0);
 	}
 }
-static void tsqTick(void) {   // audio thread: a new 16th of the transport
+static void tsqHit(int t, float vel) {   // audio thread (voice lock held), or a tap: stop now, start on the next tick (~5 ms)
+	if (!gCsndOK || !gTapePlay || !gTpHave[t] || gTapeCh[t * 2 + 1] < 0) return;
+	if (gTpMute[t] || (gSoloAny() && !gPartSolo[4 + t])) return;
+	for (int k = 0; k < 2; k++) CSND_SetPlayState(gTapeCh[t * 2 + k], 0);
+	gTsqPend[t] = vel;
+}
+static void tsqTick(void) {   // audio thread: the hits waiting, then a new 16th of the transport
+	{ int any = 0; for (int t = 0; t < NTRK; t++) if (gTsqPend[t] > 0) { if (gCsndOK && gTapePlay && gTapeCh[t * 2 + 1] >= 0) tsqStart(t, gTsqPend[t]); gTsqPend[t] = 0; any = 1; } if (any && gCsndOK) csndExecCmds(false); }
 	static unsigned last = ~0u; if (!gSeqPlaying) { last = ~0u; return; } if (gSeqClock == last) return; last = gSeqClock;
-	int i = (int)(gSeqClock & 15), any = 0;
+	int i = (int)(gSeqClock % (unsigned)(gTsqBars * 16)), any = 0;
 	for (int t = 0; t < NTRK; t++) if (gTsq[t][i]) { tsqHit(t, gTsq[t][i] / 255.0f); any = 1; }
 	if (any) csndExecCmds(false);
 }
@@ -8765,36 +8773,56 @@ static void tapeExport(void) {   // each track and the mix, 16-bit WAV at the co
 #define TP_RH 32
 #define TP_OPT_Y (TP_RY + NTRK * TP_RH + 14)
 #define TSQ_Y (XY_Y + 30)
-#define TSQ_RH 38
+#define TSQ_RH 33
+#define TSQ_BY (TSQ_Y + 4 * TSQ_RH + 2)   // the BAR strip: pages 1-4, LEN
 #define TSQ_X 44
 static void drawTsq(void) {   // TAPE SEQ: a row per tape track
 	text(4, XY_Y + 18, "TAPE SEQ: A HIT PLAYS THE TRACK", 1, RGB3(TH->dim));
-	int cw = (320 - TSQ_X - 2) / 16, head = gSeqPlaying ? (int)(gSeqClock & 15) : -1;
+	int cw = (320 - TSQ_X - 2) / 16, L = gTsqBars * 16, at16 = gSeqPlaying ? (int)(gSeqClock % (unsigned)L) : -1;
+	if (gTsqFollow && at16 >= 0) gTsqPg = at16 / 16; if (gTsqPg >= gTsqBars) gTsqPg = 0;
+	int o = gTsqPg * 16, head = at16 >= o && at16 < o + 16 ? at16 - o : -1;
 	for (int t = 0; t < NTRK; t++) {
 		int y = TSQ_Y + t * TSQ_RH, have = gTpHave[t]; static const u8 C[3] = {230, 150, 90};
 		rect(2, y, TSQ_X - 4, TSQ_RH - 4, have ? C[0] / 3 : 30, have ? C[1] / 3 : 30, have ? C[2] / 3 : 30);
 		char nm[6]; snprintf(nm, sizeof nm, "T%d", t + 1); text(10, y + 8, nm, 1, have ? C[0] : 90, have ? C[1] : 90, have ? C[2] : 90);
 		text(6, y + 20, !have ? "--" : tsqUsed(t) ? "HITS" : "LOOP", 1, RGB3(TH->dim));
 		for (int i = 0; i < 16; i++) {
-			int x = TSQ_X + i * cw, on = gTsq[t][i] != 0, at = i == head;
+			int x = TSQ_X + i * cw, on = gTsq[t][o + i] != 0, at = i == head;
 			rectP(x, y, cw - 2, TSQ_RH - 4, at ? TH->grid : (i / 4) & 1 ? TH->pad : TH->bg);
 			if (on) rect(x + 2, y + 3, cw - 6, TSQ_RH - 10, at ? 255 : C[0], at ? 255 : C[1], at ? 255 : C[2]);
 			else outlineP(x + 1, y + 1, cw - 4, TSQ_RH - 6, TH->grid);
 		}
 	}
-	text(4, TSQ_Y + 4 * TSQ_RH + 2, "A TRACK WITH HITS PLAYS ONLY ON THEM", 1, RGB3(TH->dim));
+	{ int bw = (320 - TSQ_X - 2 - 80) / 4;   // BAR 1-4 (beyond LEN: dim), then LEN
+	  rectP(2, TSQ_BY, TSQ_X - 4, 14, gTsqFollow ? TH->keyOn : TH->tab); text(6, TSQ_BY + 3, "FLW", 1, RGB3(gTsqFollow ? TH->ink : TH->tabTxt));
+	  for (int b = 0; b < 4; b++) { int x = TSQ_X + b * bw, on = b == gTsqPg, in = b < gTsqBars; rectP(x, TSQ_BY, bw - 2, 14, on ? TH->keyOn : in ? TH->tab : TH->pad); char n[4]; snprintf(n, sizeof n, "%d", b + 1); text(x + bw / 2 - 4, TSQ_BY + 3, n, 1, RGB3(on ? TH->ink : in ? TH->tabTxt : TH->grid)); }
+	  char lb[16]; snprintf(lb, sizeof lb, "%d BAR%s", gTsqBars, gTsqBars > 1 ? "S" : ""); int x = TSQ_X + 4 * bw; rectP(x, TSQ_BY, 318 - x, 14, TH->tab); text(x + (318 - x) / 2 - (int)strlen(lb) * 4, TSQ_BY + 3, lb, 1, RGB3(TH->tabTxt)); }
+	text(4, TSQ_BY + 20, "A TRACK WITH HITS PLAYS ONLY ON THEM", 1, RGB3(TH->dim));
 }
+static void ddTsqLen(int i) { static const int B[3] = {1, 2, 4}; gTsqBars = B[i]; if (gTsqPg >= gTsqBars) gTsqPg = 0; gTsqSaveDue = 1; }
 static int tsqTouch(int x, int y, int press) {
+	if (press && y >= TSQ_BY && y < TSQ_BY + 14) {   // FLW / BAR 1-4 / LEN
+		int bw = (320 - TSQ_X - 2 - 80) / 4;
+		if (x < TSQ_X) { gTsqFollow = !gTsqFollow; return 1; }
+		if (x < TSQ_X + 4 * bw) { int b = (x - TSQ_X) / bw; if (b < gTsqBars) { gTsqPg = b; gTsqFollow = 0; } return 1; }
+		static int pick; static const char* const LN[3] = {"1 BAR", "2 BARS", "4 BARS"}; pick = gTsqBars == 4 ? 2 : gTsqBars - 1; ddOpen("TAPE SEQ LENGTH", &pick, 3, LN, ddTsqLen); return 1;
+	}
 	if (!press || y < TSQ_Y || y >= TSQ_Y + 4 * TSQ_RH) return 0;
 	int t = (y - TSQ_Y) / TSQ_RH, cw = (320 - TSQ_X - 2) / 16;
 	if (x < TSQ_X) { if (!gTpHave[t]) say("THAT TRACK IS EMPTY: RECORD IT ON TAPE FIRST"); else if (!gTapePlay) say("PRESS PLAY: THE HITS PLAY WITH THE SEQUENCE"); else { tsqHit(t, 1); if (gCsndOK) csndExecCmds(false); } return 1; }
 	int i = (x - TSQ_X) / cw; if (i < 0 || i > 15) return 0;
-	int was = tsqUsed(t); gTsq[t][i] = gTsq[t][i] ? 0 : 255; gTsqSaveDue = 1;
+	i += gTsqPg * 16; int was = tsqUsed(t); gTsq[t][i] = gTsq[t][i] ? 0 : 255; gTsqSaveDue = 1;
 	if (was != tsqUsed(t) && gTapePlay && gTapeRec < 0) tapeStartPlay(-1);   // a track turned sample (or back to a loop)
 	return 1;
 }
-static void tsqLoad(void) { FILE* f = fopen("sdmc:/3ds/syrup/tapeseq.bin", "rb"); if (!f) return; if (fread(gTsq, sizeof gTsq, 1, f) != 1) memset(gTsq, 0, sizeof gTsq); fclose(f); }
-static void tsqSave(void) { FILE* f = fopen("sdmc:/3ds/syrup/tapeseq.bin", "wb"); if (!f) return; fwrite(gTsq, sizeof gTsq, 1, f); fclose(f); }
+static void tsqLoad(void) {   // 4 x 64 hits + the length (a 4 x 16 file from before: one bar)
+	FILE* f = fopen("sdmc:/3ds/syrup/tapeseq.bin", "rb"); if (!f) return;
+	fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET); memset(gTsq, 0, sizeof gTsq);
+	if (n == NTRK * 16) { for (int t = 0; t < NTRK; t++) if (fread(gTsq[t], 16, 1, f) != 1) break; gTsqBars = 1; }
+	else if (n == (long)sizeof gTsq + 1) { u8 b = 1; if (fread(gTsq, sizeof gTsq, 1, f) != 1 || fread(&b, 1, 1, f) != 1) memset(gTsq, 0, sizeof gTsq); gTsqBars = b == 2 || b == 4 ? b : 1; }
+	fclose(f);
+}
+static void tsqSave(void) { FILE* f = fopen("sdmc:/3ds/syrup/tapeseq.bin", "wb"); if (!f) return; u8 b = (u8)gTsqBars; fwrite(gTsq, sizeof gTsq, 1, f); fwrite(&b, 1, 1, f); fclose(f); }
 static void drawTapeView(void) {
 	const char* TB[5] = {gMixOn ? (gTapeCont ? "CONT" : "RSTRT") : "< PAT", "", "REC", "PLAY", "WAV"};   // (in MIX: the loops' mode)
 	for (int i = 0; i < 5; i++) {
