@@ -817,6 +817,7 @@ static int gStrumVox = 2; static const char* STRUMVOX_NAMES[4] = {"2", "3", "4",
 // tracker's rows as they play, so the TRACKER view shows them too, not only the sequence
 static s16 gTrkLive[64][2]; static u8 gTrkLiveV[64][2]; static u32 gTrkLiveClk[64][2]; static float gTrkLivePh = 0; static u32 gTrkLiveN = 1000; static int gTrkLiveOn = 0;
 static int gSubBassNote = -1, gPadBassSub = 1; static const char* BASSSND_NAMES[4] = {"PATCH", "SUB OSC", "OSC A", "OSC B"};   // PAD BASS SOUND   // the pads' bass note right now: voiceOn makes it a SUB-only voice
+static float gMixOut = 1;   // MIX > MSTR: the synth's output on top of every patch's own level (it used to move the patch's MASTER: a patch change undid it, and a tap could drop a loud-set patch to a whisper)
 static float gPartLvl[3] = {1, 1, 1}, gPartSend[3] = {1, 1, 1}; static u8 gPartSolo[8];   // MIX: LEAD / CHORD / BASS levels and FX sends; solos (4 parts, 4 tape tracks)
 static int gSoloAny(void) { for (int i = 0; i < 8; i++) if (gPartSolo[i]) return 1; return 0; }
 static int gSeqPart = 0; static u8 gPartMute[4]; static int gDrMuteNow = 0;
@@ -1609,7 +1610,7 @@ static void voicesUpdate(float dt, float bend) {
 		float panMod = modSum(DST_PAN, v) * 0.5f;
 		float aLev = gOsc[0].level * (1 + modSum(DST_ALEV, v)); if (aLev < 0) aLev = 0;
 		float bLev = gOsc[1].level * (1 + modSum(DST_BLEV, v)); if (bLev < 0) bLev = 0;
-		float vg = v->env * v->env * v->gain * gMaster * (0.35f + 0.65f * v->vel) * 1.5f;
+		float vg = v->env * v->env * v->gain * gMaster * gMixOut * (0.35f + 0.65f * v->vel) * 1.5f;
 		{ int ar = 0; for (int m = 0; m < NMOD; m++) if (gMod[m].src != SRC_OFF && gMod[m].dst == DST_AMP) ar = 1;
 		  if (ar) { float am = modSum(DST_AMP, v); if (am < 0) am = 0; if (am > 1.5f) am = 1.5f; vg *= am; } }
 		if (!v->isEcho) noiseAmt += v->env * v->env * (0.35f + 0.65f * v->vel);
@@ -1677,7 +1678,7 @@ static void voicesUpdate(float dt, float bend) {
 	}
 	if (gNoiseOn) {
 		float nc = gFiltType <= 1 ? 1.0f / (1.0f + gRes * 3.5f) : (gFiltType == 2 ? 2.5f : 1.0f);
-		float g = gNoiseLevel * 0.8f * gMaster * nc * (noiseAmt > 1.2f ? 1.2f : noiseAmt);
+		float g = gNoiseLevel * 0.8f * gMaster * gMixOut * nc * (noiseAmt > 1.2f ? 1.2f : noiseAmt);
 		dL[NOISE_CH] = dR[NOISE_CH] = g;
 		filterSet(NOISE_CH, baseCutoff() * powf(2.0f, modSum(DST_CUTOFF, NULL) * 5.0f), gRes);
 	}
@@ -8726,7 +8727,7 @@ static const u8 MIX_COL[NMIXS][3] = {{85, 255, 255}, {255, 85, 255}, {255, 255, 
 #define MX_FB 156
 #define MX_SY 166
 #define MX_BY 180
-static float* mixLvl(int k) { return k < 3 ? &gPartLvl[k] : k == 3 ? &gDrumLevel : k < 8 ? &gTpLevel[k - 4] : &gMaster; }
+static float* mixLvl(int k) { return k < 3 ? &gPartLvl[k] : k == 3 ? &gDrumLevel : k < 8 ? &gTpLevel[k - 4] : &gMixOut; }
 static float mixMax(int k) { return k == 8 ? 1.5f : k == 3 ? 1.0f : k < 3 ? 1.5f : 1.0f; }
 static int mixMuted(int k) { return k < 4 ? gPartMute[k] : k < 8 ? gTpMute[k - 4] : 0; }
 // vertical: a wide bar per part (a bar chart you drag), the value on the bar, M S under it; LEVELS / FX SEND / TAPE tabs
@@ -8746,7 +8747,7 @@ static void drawMixer(void) {
 		static const char* SN[3] = {"SYNTH", "CHORD", "BASS"}; const char* nm = gMixSub == 1 ? SN[k] : MIX_NAMES[k];
 		text(cx - (int)strlen(nm) * 4, 42, nm, 1, off ? c[0] / 3 : c[0], off ? c[1] / 3 : c[1], off ? c[2] / 3 : c[2]);
 		float t = gMixSub == 1 ? gPartSend[k] : *mixLvl(k) / mixMax(k); if (t > 1) t = 1; if (t < 0) t = 0;
-		char v[8]; snprintf(v, sizeof(v), "%d", (int)lroundf(t * 100));
+		char v[8]; snprintf(v, sizeof(v), "%d", (int)lroundf(gMixSub == 1 ? t * 100 : *mixLvl(k) * 100));   // levels: 100 = as it comes (parts and MSTR go to 150)
 		vfader(cx, MXV_T, MXV_B, w - 6, t, 0, gMixSub == 1 ? A : c, off, v);
 		if (k < 8 && gMixSub == 0) {
 			int m = mixMuted(k), so = gPartSolo[k], bw = (w - 6) / 2;
@@ -8773,7 +8774,8 @@ static int mixTouch(int x, int y, int press, int release) {   // 1 = redraw
 	}
 	float t = vfaderT(y, MXV_T, MXV_B);
 	if (gMixSub == 1) { gPartSend[k] = t; gSeqSaveDue = 1; return 1; }
-	*mixLvl(k) = t * mixMax(k); if (k >= 4 && k < 8) tapeVol(k - 4); if (k == 3 || k == 8) gEdited = 1; if (k < 3) gSeqSaveDue = 1;
+	*mixLvl(k) = t * mixMax(k); { float u = 1.0f / mixMax(k); if (k != 3 && k < 4 && fabsf(t - u) < 0.03f) *mixLvl(k) = 1; if (k == 8 && fabsf(t - u) < 0.03f) *mixLvl(k) = 1; }   // a catch at 100
+	if (k >= 4 && k < 8) tapeVol(k - 4); if (k == 3) gEdited = 1; if (k < 3) gSeqSaveDue = 1;
 	return 1;
 }
 // ---- CHIP > FX: the second sound chip's parts (sub, chip square, drums and kits, chip effects) skip the speakers and
@@ -8918,7 +8920,7 @@ static void grainsTick(void) {   // main thread, every frame
 		if (!nv) { grainMix(0); return; }
 		ratio = nv->cur / 261.63f; g *= nv->env * nv->env * (0.35f + 0.65f * nv->vel) * 1.4f;
 	}
-	grainMix(g * gMaster);
+	grainMix(g * gMaster * gMixOut);
 	int len = (int)(512 + gGrainSize * 7000); if (len > GR_MAX) len = GR_MAX;
 	float rate = gGrSrcRate * ratio * powf(2.0f, gGrainPitch / 12.0f);
 	if (rate > 190000) rate = 190000;
