@@ -56,7 +56,9 @@ static void SCRIPT(int fr) {
 	// FLAVOR: back to CHORD, REC on, the transport playing: hold V, push the stick up (7th) - written as long as it's held
 	// NUDGE: the last note written moves a step with <NDG / NDG>
 	if (fr == 269) { memset(gSeq, 0, sizeof(gSeq)); gSeqLen = 16; stepSetNote(4, 60, 1); gSeq[4].vel = 150; gNdSt = 4; gNdNt = 60; gridButtons(3 * 320 / GRID_BTNS + 5); gridButtons(3 * 320 / GRID_BTNS + 5); gridButtons(2 * 320 / GRID_BTNS + 5);
-		if (!stepHasNote(5, 60) || stepHasNote(4, 60) || gSeq[5].vel != 150) fail("NUDGE: the note should be one step later, velocity kept"); }
+		if (!stepHasNote(4, 60) || gSeq[4].nudge != 4) fail("NUDGE: fine, 4%% of a step a press (step 4 nudge %d)", gSeq[4].nudge);
+		for (int i = 0; i < 12; i++) gridButtons(3 * 320 / GRID_BTNS + 5);   // past half a step: into the next one
+		if (!stepHasNote(5, 60) || stepHasNote(4, 60) || gSeq[5].vel != 150) fail("NUDGE: past half a step the note should cross into the next, velocity kept"); }
 	if (fr == 270) STRIP(1);
 	if (fr == 273) { memset(gCtDeg, -1, sizeof(gCtDeg)); ctSet(8, 3, 4, 0); gCgSel = 8; nudgeDo(-1); nudgeDo(-1); if (gCtDeg[6] != 3 || gCtLen[6] != 4 || gCtDeg[8] != -1) fail("NUDGE: the chord should be 2 steps earlier (%d %d)", gCtDeg[6], gCtLen[6]); }
 	if (fr == 274) { memset(gCtDeg, -1, sizeof(gCtDeg)); gLiveRec = 1; gRollPg = 0; }

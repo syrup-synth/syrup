@@ -13625,33 +13625,15 @@ int main(void) {
 		}
 		if (gN3 > 0 && (kDown & KEY_ZL)) { liveRecToggle(); topDirty = botDirty = 1; }   // ZL: live REC (with the count-in)
 		static int tabWant = -1;   // DEVICE, web: a tap on the top's tabs (0 PATCH, 1-8 OSC..MIX, 9 VIS, 10 HW)
-		if ((kDown & (KEY_L | KEY_R)) && tabWant < 0) {   // L / R: every page in a row - each part and each of its own pages, in the order the tabs show them
-			int d = (kDown & KEY_R) ? 1 : -1; kDown &= ~(KEY_L | KEY_R);
-			static const signed char SK[] = {0, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 3, 4, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 7, 8, 9, 10}, SV[] = {0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 4, 0, 0, 1, 2, 3, 4, 0, 1, 2, 3, 4, 0, 0, 0, 0};
-			const int NS = (int)sizeof SK;
-			int ck, cv = 0;   // where we are
-			if (gMixOn) ck = 8; else if (gPads) ck = 7; else if (page == 0) ck = 0; else if (page >= 1 && page <= 3) { ck = 1; cv = page; } else if (page == 4) { ck = 2; cv = gPnlSub[1] & 3; }
-			else if (page == 5) { ck = 3; cv = gModView; } else if (page == 6) ck = 4; else if (page == 10) { ck = 5; cv = gPnlSub[2] % 5; }
-			else if (page == 7 || page == 11) { ck = 6; cv = page == 11 || gPatView == 3 ? 1 : gPatView == 1 ? 2 : gPatView == 2 ? 3 : gPatView == 4 ? 4 : 0; } else if (page == 8) ck = 9; else ck = 10;
-			int at = 0; for (int i = 0; i < NS; i++) if (SK[i] == ck && SV[i] == cv) { at = i; break; }
-			at = (at + d + NS) % NS; int k = SK[at], v = SV[at];
-			gPads = k == 7; gMixOn = k == 8; gStepEd = -1; gDgEd = 0;
-			static const char* FS[4] = {"FILTER", "ENV 1", "ENV 2", "ENV 3+4"}, * MV[5] = {"MATRIX", "LFO 1+2", "LFO 3", "LFO 4", "MOTION"}, * SQ[5] = {"PIANO ROLL", "DRUMS", "SONG", "TAPE", "TAPE SEQ"};
-			const char* nm = "";
-			switch (k) {
-			case 0: page = 0; nm = "PATCH"; break;
-			case 1: page = v; nm = PAGE_NAMES[v]; break;
-			case 2: page = 4; gPnlSub[1] = v; nm = FS[v]; break;
-			case 3: page = 5; gModView = v; gMxDrag = -1; gMxPick = -1; gLfPick = -1; nm = MV[v]; break;
-			case 4: page = 6; nm = "VOICE"; break;
-			case 5: page = 10; gPnlSub[2] = v; nm = PNL_FX[v].tab; break;
-			case 6: { static const int PV[5] = {0, 3, 1, 2, 4}; page = 7; gPatView = PV[v]; nm = SQ[v]; } break;
-			case 7: gPadSel = -1; if (page == 7 || page == 11) page = 1; if (!latch) playSet(NULL, 0, 0.8f); nm = "PADS"; break;
-			case 8: nm = "MIX"; break;
-			case 9: page = 8; nm = "VISUALIZER"; break;
-			default: page = 9; nm = "HARDWARE"; break;
-			}
-			say(nm); topDirty = botDirty = 1;
+		if ((kDown & (KEY_L | KEY_R)) && tabWant < 0) {   // L / R: the top screen's tabs and their pages, in order (PATCH, OSC A / B / SUB+NOISE, SHAPE: FILTER+ENV / LFO+MOD, FX: VOICE+FX / MASTER FX, SEQ: ARP+SEQ / DRUMS, VIS, HW)
+			static const int ORD[NPAGES] = {0, 1, 2, 3, 4, 5, 6, 10, 7, 11, 8, 9};
+			int d = (kDown & KEY_R) ? 1 : -1, at = 0; kDown &= ~(KEY_L | KEY_R);
+			for (int i = 0; i < NPAGES; i++) if (ORD[i] == page) at = i;
+			if (gPads || gMixOn) at = d > 0 ? at - 1 : at + 1;   // from PADS / MIX: the page under them first
+			at = (at + d + NPAGES) % NPAGES; page = ORD[at]; gPads = 0; gMixOn = 0; gStepEd = -1; gDgEd = 0;
+			if (page == 5) { gMxDrag = -1; gMxPick = -1; gLfPick = -1; }
+			if (page == 7) gPatView = 0;
+			char m[32]; snprintf(m, sizeof m, "%s: %s", SECT_NAMES[PAGE_SECT[page]], SUB_NAMES[page]); say(m); topDirty = botDirty = 1;
 		}
 		if ((kDown & (KEY_L | KEY_R)) || tabWant >= 0) {   // shoulders: the bottom screen's tabs, left / right (OSC FILT MOD VOICE FX SEQ PADS); octaves are the OCT buttons
 			int d = (kDown & KEY_R) ? 1 : -1, cur = gMixOn ? 7 : gPads ? 6 : chipOfPage(page), b = cur < 0 ? (d > 0 ? 0 : NCHIP - 1) : (cur + d + NCHIP) % NCHIP;

@@ -50,6 +50,8 @@ run('test_midi', [], timeout=300)
 run('test_adv', [])
 run('test_tape', [])
 run('test_loop', [], timeout=300)
+for t in ('test_tapelevel', 'test_demo', 'test_padslide', 'test_n3start', 'test_rollmove', 'test_drumplay', 'test_session', 'test_soft', 'test_plock', 'test_env34', 'test_parts', 'test_panel', 'test_drumedit', 'test_song', 'test_carp', 'test_flavor', 'test_sync', 'test_sync2', 'test_phonelink', 'test_unit', 'test_link', 'test_samples', 'test_fixes', 'test_sessname', 'test_beatsafe', 'test_oscdist', 'test_midich', 'test_wtarp', 'test_mutate', 'test_device', 'test_seam', 'test_patlock', 'test_rollrec'):
+    run(t, [], timeout=300)   # (these were built but never run)
 # every factory patch
 base = {}
 if os.path.exists(BASE):

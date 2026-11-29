@@ -28,14 +28,15 @@ static void SCRIPT(int fr) {
 	if (fr == 62) { if (gCutoff <= c0 + 0.05f) fail("XY SPRING: the dot should follow the pad (%.3f -> %.3f)", c0, gCutoff); }
 	if (fr == 66) { if (fabsf(gCutoff - c0) > 0.002f) fail("XY SPRING: let go, the dot goes back (%.3f -> %.3f)", c0, gCutoff); gStickMode = SM_XY; }
 	if (fr == 67) shotTop("shots/device_top.ppm");
-	if (fr == 68) HD = KEY_L;   // FILT -> OSC
-	if (fr == 70) { if (gCurPage != 1) fail("L from FILT should be OSC (%d)", gCurPage); HD = KEY_L; }
-	if (fr == 72) { if (gCurPage != 0) fail("L from OSC should be PATCH (%d)", gCurPage); HD = KEY_L; }
-	if (fr == 74) { if (gCurPage != 9) fail("L from PATCH should wrap to HW (%d)", gCurPage); HD = KEY_L; }
-	if (fr == 76) { if (gCurPage != 8) fail("L from HW should be VIS (%d)", gCurPage); HD = KEY_R; }
-	if (fr == 78) { HD = KEY_R; }
-	if (fr == 80) { if (gCurPage != 0) fail("R from HW should be PATCH (%d)", gCurPage); shotTop("shots/device_patch.ppm"); HD = KEY_R; }
-	if (fr == 82) { if (gCurPage != 1) fail("R from PATCH should be OSC (%d)", gCurPage); gPnlHotP = NULL; HD = KEY_DDOWN; }
+	// L / R: the top screen's tabs and their pages in order (PATCH, OSC A, B, SUB, FILTER+ENV, LFO+MOD, VOICE+FX, MASTER FX, ARP+SEQ, DRUMS, VIS, HW)
+	if (fr == 68) HD = KEY_L;   // FILTER+ENV -> SUB+NOISE
+	if (fr == 70) { if (gCurPage != 3) fail("L from FILTER+ENV should be SUB+NOISE (%d)", gCurPage); HD = KEY_L; }
+	if (fr == 72) { if (gCurPage != 2) fail("L from SUB+NOISE should be OSC B (%d)", gCurPage); gPageWant = 0; }
+	if (fr == 74) HD = KEY_L;
+	if (fr == 76) { if (gCurPage != 9) fail("L from PATCH should wrap to HW (%d)", gCurPage); HD = KEY_R; }
+	if (fr == 78) { if (gCurPage != 0) fail("R from HW should be PATCH (%d)", gCurPage); shotTop("shots/device_patch.ppm"); HD = KEY_R; }
+	if (fr == 80) { if (gCurPage != 1) fail("R from PATCH should be OSC A (%d)", gCurPage); }
+	if (fr == 82) { gPnlHotP = NULL; HD = KEY_DDOWN; }
 	if (fr == 84) { if (!gPnlHotP || strcmp(gPnlHotP->name, "ON")) fail("v on OSC A should pick its first control (%s)", gPnlHotP ? gPnlHotP->name : "none"); HD = KEY_DUP; }
 	if (fr == 86) { if (!gPnlHotP || strcmp(gPnlHotP->name, "DIST A AMT")) fail("^ from the first should wrap to the last (%s)", gPnlHotP ? gPnlHotP->name : "none"); c0 = gOsc[0].distAmt; HD = KEY_DRIGHT; }
 	if (fr == 88) { if (gOsc[0].distAmt <= c0) fail("> should turn the picked slider up (%.2f)", gOsc[0].distAmt); shotTop("shots/device_osc.ppm"); HD = KEY_Y; }
@@ -64,10 +65,10 @@ static void SCRIPT(int fr) {
 		gMorphX = 1; gMorphY = 1; }
 	if (fr == 264) { float want = gMorph[3].cutoff; if (fabsf(gCutoff - want) > 0.01f) fail("PATCH MORPH: top right = the fourth patch (cutoff %.3f, want %.3f)", gCutoff, want); if (gV[0].active == 0 && 0) ; gMorphX = 0; gMorphY = 0; }
 	if (fr == 266) { if (fabsf(gCutoff - mc0) > 0.01f) fail("PATCH MORPH: bottom left = the patch again (%.3f, %.3f)", gCutoff, mc0); gXyMode = 0; gCtl = 1; gPageWant = 1; }
-	// L / R: the top tabs only (OSC > FILTER), not their sub pages
+	// CONTROLS mode: L / R the same row (OSC A > OSC B and back)
 	if (fr == 270) HD = KEY_R;
-	if (fr == 272) { if (gCurPage != 4) fail("R: OSC should step to the FILTER tab (%d)", gCurPage); }
+	if (fr == 272) { if (gCurPage != 2) fail("R: OSC A should step to OSC B (%d)", gCurPage); }
 	if (fr == 274) HD = KEY_L;
-	if (fr == 276) { if (gCurPage != 1) fail("L: FILTER should step back to OSC (%d)", gCurPage); done = 1; }
+	if (fr == 276) { if (gCurPage != 1) fail("L: OSC B should step back to OSC A (%d)", gCurPage); done = 1; }
 }
 int main(void) { TEST_DEVICE = 1; mkdir("sd", 0777); mkdir("shots", 0777); remove("sd/settings.bin"); loadFont(); FRMAX = 288; app_main(); if (!done) fail("didn't run"); printf("device: the DEVICE controls\n"); return gFails ? 1 : 0; }

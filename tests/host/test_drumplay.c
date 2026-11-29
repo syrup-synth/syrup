@@ -17,7 +17,8 @@ static void SCRIPT(int fr) {
 	if (fr == 176) { int n = 0; for (int i = 0; i < DSTEP; i++) n += gMyDrum[1][i] != 0; if (n != 1) fail("a drum's name tapped while recording should record one hit (%d)", n); gTapRow = -1; }
 	// SEQ's DRUM button: the DRUMS page (its settings on top)
 	if (fr == 180 || fr == 181) { TOUCH = 1; TX = 5 * 320 / 8 + 20; TY = 8; }   // SEQ chip
-	if (fr == 186 || fr == 187) { TOUCH = 1; TX = 4 * 320 / GRID_BTNS + 20; TY = XY_Y + 5; }   // DRUM
-	if (fr == 192) { if (gCurPage != 11) fail("SEQ > DRUM should bring up the DRUMS page (%d)", gCurPage); done = 1; }
+	if (fr == 184 || fr == 185) { TOUCH = 1; TX = 5 * 320 / 8 + 20; TY = 8; }   // SEQ again: its list
+	if (fr == 188 || fr == 189) { TOUCH = 1; TX = 60; TY = 20 + 18 + 5; }   // DRUMS
+	if (fr == 194) { if (gCurPage != 11 && (gCurPage != 7 || gPatView != 3)) fail("SEQ > DRUMS should bring up the drums (%d %d)", gCurPage, gPatView); done = 1; }
 }
 int main(void) { mkdir("sd", 0777); loadFont(); FRMAX = 196; app_main(); if (!done) fail("didn't run"); printf("drumplay: the drum grid's PLAY, names as pads while recording\n"); return gFails ? 1 : 0; }

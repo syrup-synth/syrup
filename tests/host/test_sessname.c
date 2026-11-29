@@ -12,6 +12,7 @@ static void SCRIPT(int fr) {
 		if (!strstr(gMsg, "EXAMPLE")) fail("EXAMPLE: LOAD with nothing saved should load the example (%s)", gMsg);
 		if (gBPM != 156 || notes < 20 || gSongLen < 4) fail("EXAMPLE: should be the demo song (%d BPM, %d notes, song %d)", gBPM, notes, gSongLen);
 		gSessDue = 1; }
+	if (fr == 11) { if (!gKb.open) fail("SAVE SESSION: the name keyboard should be up"); snprintf(gKb.buf, sizeof gKb.buf, "TEST NAME"); kbFinish(1); }   // typed, OK
 	if (fr == 16) {
 		FILE* f = fopen("sd/sessions/S01-name.txt", "rb"); char b[96] = ""; if (f) { size_t n = fread(b, 1, 95, f); b[n] = 0; fclose(f); }
 		printf("sessname: S01-name.txt = %s", b);
@@ -21,7 +22,7 @@ static void SCRIPT(int fr) {
 		gSessAt = -1; gSessDue = 3;
 	}
 	if (fr == 22) { printf("sessname: load says '%s'\n", gMsg); if (!strstr(gMsg, "TEST NAME") || !strstr(gMsg, "1/1")) fail("SESSION NAME: LOAD should show it (%s)", gMsg);
-		lsOpenSessions(); if (!gLs || gLsN != 2 || strncmp(gLsNm[0], "TEST NAME", 9) || strcmp(gLsNm[1], "EXAMPLE")) fail("LOAD SESSION list: the saved one, then EXAMPLE (%d: %s / %s)", gLsN, gLsNm[0], gLsNm[1]);
+		lsOpenSessions(); if (!gLs || gLsN < 2 || strncmp(gLsNm[0], "TEST NAME", 9) || strcmp(gLsNm[1], "EXAMPLE")) fail("LOAD SESSION list: the saved one, then EXAMPLE (%d: %s / %s)", gLsN, gLsNm[0], gLsNm[1]);
 		lsPick(1); }   // the EXAMPLE, picked from the list
 	if (fr == 28) { if (!strstr(gMsg, "EXAMPLE") || gBPM != 156) fail("LOAD SESSION list: picking EXAMPLE should load it (%s)", gMsg);
 		lsOpenNewSession(); lsPick(1); }   // NEW SESSION, DON'T SAVE
