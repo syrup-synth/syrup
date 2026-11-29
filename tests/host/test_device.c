@@ -62,14 +62,10 @@ static void SCRIPT(int fr) {
 	if (fr == 262) { if (!gMorphOk) fail("PATCH MORPH: corners should be captured"); mc0 = gCutoff; gMorphX = 1; gMorphY = 1; }
 	if (fr == 264) { float want = gMorph[3].cutoff; if (fabsf(gCutoff - want) > 0.01f) fail("PATCH MORPH: top right = the fourth patch (cutoff %.3f, want %.3f)", gCutoff, want); if (gV[0].active == 0 && 0) ; gMorphX = 0; gMorphY = 0; }
 	if (fr == 266) { if (fabsf(gCutoff - mc0) > 0.01f) fail("PATCH MORPH: bottom left = the patch again (%.3f, %.3f)", gCutoff, mc0); gXyMode = 0; gCtl = 1; gPageWant = 1; }
-	// L / R: through a tab's sub pages, then the next tab
+	// L / R: the top tabs only (OSC > FILTER), not their sub pages
 	if (fr == 270) HD = KEY_R;
-	if (fr == 272) { if (gCurPage != 2) fail("R: OSC A should step to OSC B (%d)", gCurPage); gPageWant = 4; gPnlSub[1] = 2; }
-	if (fr == 274) HD = KEY_R;
-	if (fr == 276) { if (gCurPage != 4 || gPnlSub[1] != 3) fail("R: ENV 2 should step to ENV 3+4 (%d %d)", gCurPage, gPnlSub[1]); }
-	if (fr == 278) HD = KEY_R;
-	if (fr == 280) { if (gCurPage != 5 || gModView != 0) fail("R: past ENV 3+4 should land on MOD's MATRIX (%d %d)", gCurPage, gModView); }
-	if (fr == 282) HD = KEY_L;
-	if (fr == 284) { if (gCurPage != 4 || gPnlSub[1] != 3) fail("L: back into FILTER should land on its last page (%d %d)", gCurPage, gPnlSub[1]); done = 1; }
+	if (fr == 272) { if (gCurPage != 4) fail("R: OSC should step to the FILTER tab (%d)", gCurPage); }
+	if (fr == 274) HD = KEY_L;
+	if (fr == 276) { if (gCurPage != 1) fail("L: FILTER should step back to OSC (%d)", gCurPage); done = 1; }
 }
 int main(void) { TEST_DEVICE = 1; mkdir("sd", 0777); mkdir("shots", 0777); remove("sd/settings.bin"); loadFont(); FRMAX = 288; app_main(); if (!done) fail("didn't run"); printf("device: the DEVICE controls\n"); return gFails ? 1 : 0; }

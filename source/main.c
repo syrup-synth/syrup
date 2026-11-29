@@ -149,15 +149,21 @@ static int gInAudioTick = 0;   // (set only while the audio tick holds the voice
 // crash guard: a marker file holds the last milestone reached; it is removed on a clean exit.
 // If it is still there at launch, the last run crashed -> SAFE MODE (new hardware features off).
 static const char* CRASH_PATH = "sdmc:/3ds/syrup/running.txt";
-static int gSafeMode = 0, gAudioClock = 1;
+static int gSafeMode = 0, gAudioClock = 1, gSafeOpt = 0; static volatile int gCsPend = 0;   // a second-chip channel stop is queued: send it even if no level changes that frame (it sat in the queue: an ended note's chip square kept playing - OTT CHIP BASS stuck)   // SAFE MODE (HW page): off unless you turn it on - a power-off used to count as a crash and start the next run without the audio clock
 static char gCrashStage[40] = "";
 static void crashMark(const char* stage) {
 	mkdir("sdmc:/3ds", 0777); mkdir("sdmc:/3ds/syrup", 0777);
 	FILE* f = fopen(CRASH_PATH, "w");
 	if (f) { fputs(stage, f); fclose(f); }
 }
+static void safeOptTick(void) {   // main loop: SAFE MODE's setting lives in a file (read before anything else at start)
+	static int last = -2; if (gSafeOpt == last) return;
+	if (last != -2) { if (gSafeOpt) { FILE* o = fopen("sdmc:/3ds/syrup/safemode", "w"); if (o) fclose(o); } else remove("sdmc:/3ds/syrup/safemode"); }
+	last = gSafeOpt;
+}
 static void crashCheck(void) {
 	FILE* nc = fopen("sdmc:/3ds/syrup/nogpucopy", "r"); if (nc) { gGpuCopy = 0; fclose(nc); }
+	{ FILE* o = fopen("sdmc:/3ds/syrup/safemode", "r"); if (o) { gSafeOpt = 1; fclose(o); } }
 	FILE* f = fopen(CRASH_PATH, "r");
 	if (!f) return;
 	if (!fgets(gCrashStage, sizeof(gCrashStage), f)) snprintf(gCrashStage, sizeof(gCrashStage), "START");
@@ -167,7 +173,7 @@ static void crashCheck(void) {
 #ifdef FAKE_WEB
 	return;   // the web page never "exits": closing the tab isn't a crash
 #endif
-	gSafeMode = 1;
+	if (gSafeOpt) gSafeMode = 1;
 }        // set while the audio thread runs the arp/seq clock (it holds gMipsLock)
 static LightLock gMipsLock; static volatile int gTickNoMips = 0;   // audio tick running without gMipsLock (a rebuild holds it)   // guards the shared FFT buffers (worker on core 1 vs main core)
 static Thread gWorker = NULL;
@@ -1025,7 +1031,7 @@ static void stopCh(int bk, int ch) {
 	}
 	else { if (ch < 0 || ch >= NCS) return;   // (-1 would land on channel 31: the looper)
 		if (gCsRamp[ch] && gAudioClock && gCsndOK && (gCsCur[ch][0] > 0.004f || gCsCur[ch][1] > 0.004f)) { gCsTgt[ch][0] = gCsTgt[ch][1] = 0; gCsOwner[ch] = -3; return; }   // fades, then stops (csRampTick)
-		if (gCsndOK) CSND_SetPlayState(ch, 0); gCsOwner[ch] = -1; gCsRamp[ch] = 0; }
+		if (gCsndOK) { CSND_SetPlayState(ch, 0); gCsPend = 1; } gCsOwner[ch] = -1; gCsRamp[ch] = 0; }
 }
 
 static void chipStop(SVoice* v);
@@ -1719,7 +1725,7 @@ static void voicesUpdate(float dt, float bend) {
 		u32 vol = (u32)(l * 0x8000) | ((u32)(r * 0x8000) << 16);
 		CSND_SetVol(c, gThruOn ? 0 : csMono(vol), csSend(l, r)); any = 1;   // CHIP > FX: heard only through the DSP
 	}
-	if (gCsndOK && any) csndExecCmds(false);
+	if (gCsndOK && (any || gCsPend)) { gCsPend = 0; csndExecCmds(false); }
 }
 
 // ---------------------------------------------------------------- DSP effect buses (aux 0 = reverb, aux 1 = ping-pong delay)
@@ -4064,7 +4070,11 @@ static const char* presetName(int style, int idx) { return style == NSTYLES - 1 
 // USER lists the 8 slots plus INIT PATCH; an empty slot keeps the current sound so you can save into it.
 static int gSaveArm = -1; static u64 gSaveArmT = 0;
 static const char* gAskHint = "NAME THIS PATCH";   // (the next askName's hint; it goes back to the patch one)
-static int askName(const char* cur, char* out, int len) {   // the system keyboard; 1 = a new name was typed
+// NAME KEYBOARD: Syrup's own, on the bottom screen - the system keyboard stopped the sound while it was up.
+// It doesn't wait: OK / CANCEL finish what asked for it (gKb.what: 1 a patch into USER gKb.slot, 2 a session)
+static struct { int open, what, slot, sess; char buf[14], def[24]; const char* hint; } gKb;
+static void kbOpen(int what, const char* hint, const char* cur) { gKb.open = 1; gKb.what = what; gKb.hint = hint; snprintf(gKb.buf, sizeof gKb.buf, "%s", cur); snprintf(gKb.def, sizeof gKb.def, "%s", cur); }
+__attribute__((unused)) static int askName(const char* cur, char* out, int len) {   // the system keyboard; 1 = a new name was typed
 	allOff();
 	SwkbdState kb; char buf[40] = "";
 	swkbdInit(&kb, SWKBD_TYPE_NORMAL, 2, 13);
@@ -4119,7 +4129,10 @@ static void browseSave(void) {
 		say(m); return;
 	}
 	gSaveArm = -1; gSaveSlot = slot;
-	char nm[24]; if (askName(gPatchName, nm, sizeof(nm))) snprintf(gPatchName, sizeof(gPatchName), "%s", nm);
+	gKb.slot = slot; kbOpen(1, "NAME THIS PATCH", gPatchName);   // the keyboard finishes the save (patchSaveTo)
+}
+static void patchSaveTo(int slot, const char* nm) {
+	if (nm && *nm) snprintf(gPatchName, sizeof(gPatchName), "%s", nm);
 	patchCapture(&gUser[slot]); gUserSaveDue = 1;   // (written after the voice lock is let go)
 	gStyle = NSTYLES - 1; gPreset = slot; gStyleCur = gStyle; gPresetCur = slot; gEdited = 0; gGuard = 0;
 	char m[40]; snprintf(m, sizeof(m), "SAVED TO USER %d", slot + 1); say(m);
@@ -4291,7 +4304,7 @@ static Param P_MASTER[] = {
 	PF("OTT", &gOtt, 0, 1, 0.02f, "%", 0), PF("PUMP", &gPump, 0, 1, 0.02f, "%", 0), PE("PUMP RATE", &gPumpRate, 4, PUMP_NAMES, 0),
 	PE("LOFI BITS", &gLofiBits, 6, BITS_NAMES, 0), PF("LOFI RATE", &gLofiRate, 0, 1, 0.02f, "%", 0),
 	PF("3D ORBIT", &gOrbit, 0, 1, 0.02f, "%", 0), PF("ORBIT RATE", &gOrbitRate, 0, 2, 0.02f, "HZ", 0),
-	PE("CONTROLS", &gCtl, 2, CTL_NAMES, D_THEME), PE("CIRCLE PAD", &gStickMode, NSM, STICK_NAMES, 0), PE("NEW 3DS CONTROLS", &gN3, 2, ONOFF, 0), PE("XY GLIDE", &gXyGlide, 4, XYG_NAMES, 0), PE("SPEAKER EQ", &gSpkEq, 3, SPK_NAMES, 0), PE("FX ON CORE 2", &gFxCore2, 2, ONOFF2, 0), PE("LAYERS", &gSoftMode, 2, SOFTMODE_NAMES, 0), PE("DSP GRIT", &gQGrit, 3, GRIT_NAMES, 0), PF("FILTER SCREAM", &gQScream, 0, 1, 0.02f, "%", 0), PF("MIX OVERDRIVE", &gQMixDrive, 0, 1, 0.02f, "%", 0),
+	PE("CONTROLS", &gCtl, 2, CTL_NAMES, D_THEME), PE("SAFE MODE", &gSafeOpt, 2, ONOFF, 0), PE("CIRCLE PAD", &gStickMode, NSM, STICK_NAMES, 0), PE("NEW 3DS CONTROLS", &gN3, 2, ONOFF, 0), PE("XY GLIDE", &gXyGlide, 4, XYG_NAMES, 0), PE("SPEAKER EQ", &gSpkEq, 3, SPK_NAMES, 0), PE("FX ON CORE 2", &gFxCore2, 2, ONOFF2, 0), PE("LAYERS", &gSoftMode, 2, SOFTMODE_NAMES, 0), PE("DSP GRIT", &gQGrit, 3, GRIT_NAMES, 0), PF("FILTER SCREAM", &gQScream, 0, 1, 0.02f, "%", 0), PF("MIX OVERDRIVE", &gQMixDrive, 0, 1, 0.02f, "%", 0),
 	PEND};
 static float gDrMutAmt = 0.25f; static int gMutFlash = 0;   // MUTATE: how much one tap of MUT changes the beat
 static Param P_DRUMS[] = {
@@ -4932,7 +4945,7 @@ static const char* paramHelp(const char* n) {
 		{"FREEZE", "HOLD THE REVERB FOREVER"}, {"OTT", "MULTIBAND UP+DOWN COMPRESSION"}, {"PUMP", "SIDECHAIN DUCKING ON THE BEAT"},
 		{"PUMP RATE", "HOW OFTEN IT PUMPS; KICK = SIDECHAIN FROM THE DRUMS"}, {"LOFI BITS", "BIT CRUSH THE WHOLE SOUND"}, {"LOFI RATE", "SAMPLE RATE REDUCTION"},
 		{"DRUMS", "DRUM PART ON / OFF: IT PLAYS WITH PLAY"}, {"KIT", "DRUM SOUNDS"}, {"ACCENT", "HOW MUCH LOUDER ACC STEPS HIT"}, {"KICK", "KICK PATTERN"}, {"SNARE", "SNARE PATTERN"}, {"HAT", "HI-HAT PATTERN"},
-		{"DRUM LEVEL", "DRUM VOLUME"}, {"KICK TUNE", "KICK PITCH, LIVE, IN SEMITONES"}, {"SNARE TUNE", "SNARE, CLAP, RIM PITCH"}, {"HAT TUNE", "HATS + CRASH PITCH"}, {"KICK CHANCE", "HOW OFTEN EACH KICK PLAYS"}, {"SNARE CHANCE", "HOW OFTEN EACH SNARE PLAYS"}, {"HAT CHANCE", "HOW OFTEN EACH HAT PLAYS: LOWER = LOOSER"}, {"MUTE", "SILENCE ROWS, KEEP THE PATTERN"}, {"DRUM POLY", "REPEATED HITS RING OVER EACH OTHER"}, {"MUTATE", "HOW MUCH THE MUT BUTTON CHANGES THE BEAT"}, {"GET WAVETABLES", "PRESS > TO DOWNLOAD THE SYRUP PACK (WI-FI)"}, {"UPDATE SYRUP", "PRESS > TO INSTALL THE NEWEST BUILD (WI-FI)"}, {"NET > TABLE", "PRESS >: RANDOM WEB PAGE BYTES -> WAVETABLE"}, {"GRAINS", "LOOP: PLAY THE SOURCE  KEYS: GRAIN OSCILLATOR"}, {"GRAIN SOURCE", "LOOP RECORDING, OSC A TABLE OR LAST SECOND OF MIC"}, {"CAM WAVE", "LIVE CAMERA TABLE, OR RECORD AN 8 S VIDEO TABLE"}, {"WT SCAN", "SWEEPS OSC A WT POS (1X = TABLE IN 8 S)"}, {"WI-FI MIDI", "PHONE REMOTE, NETWORK MIDI 5004, FM-1 LINK 5008"}, {"NET BUFFER", "FM-1 LINK TIMING: HIGHER = STEADIER, LOWER = SOONER"}, {"SYNTH CH IN", "MIDI CHANNEL THE KEYS PLAY FROM (ALL = ANY FREE ONE)"}, {"SYNTH CH OUT", "KEYS, SEQUENCER, ARP NOTES SENT ON THIS CHANNEL"}, {"CHORD CH IN", "MIDI CHANNEL THAT PLAYS THE CHORD PART"}, {"CHORD CH OUT", "THE CHORD PART'S NOTES SENT ON THIS CHANNEL"}, {"BASS CH IN", "MIDI CHANNEL THAT PLAYS THE BASS PART"}, {"BASS CH OUT", "BASS LINE NOTES SENT ON THIS CHANNEL"}, {"DRUMS CH IN", "GENERAL MIDI DRUM NOTES (36 KICK, 38 SNARE...)"}, {"DRUMS CH OUT", "EVERY DRUM HIT SENT AS A GM NOTE"}, {"CONTROLS", "DEVICE: DPAD=LIST X PLAY Y REC A CHORD B LATCH"}, {"BEAT LIGHT", "SCREENS FLASH ON ARP / SEQ STEPS"}, {"TAPE ALIGN", "MS: + PULLS NEW TAKES EARLIER, - LATER"}, {"CLICK", "METRONOME: COUNT-IN / RECORDING / ALWAYS (NEVER ON TAPE)"}, {"CLICK LEVEL", "METRONOME VOLUME"}, {"SEQ RATE", "A STEP IS A 16TH, A 32ND OR AN 8TH"}, {"REC QUANT", "16TH, 8TH, 32ND, OR OFF (KEEPS YOUR TIMING)"}, {"FX ON CORE 2", "MASTER EFFECTS ON THE SECOND CPU CORE (+5 MS)"}, {"LAYERS", "SOFT: A NOTE'S UNISON ON ONE CHANNEL (MANY MORE NOTES)"}, {"DSP GRIT", "DSP INTERPOLATION: LINEAR = DULLER, RAW = ALIASED CRUNCH"}, {"FILTER SCREAM", "LOW PASS RINGS BY ITSELF (NEEDS MASTER FX ON)"}, {"MIX OVERDRIVE", "DSP CHANNELS PAST FULL, CLIPPED AT 16 BITS"}, {"ECHO PITCH", "CHIP ECHO REPLAYED FASTER / SLOWER: REPEATS SHIFT"}, {"EUCLID STEPS", "LENGTH OF EUCLID ROWS: UNDER 16 = POLYRHYTHM"}, {"KICK HITS", "HITS SPREAD EVENLY - SETS KICK TO EUCLID"}, {"KICK ROTATE", "SHIFTS THE KICK EUCLID PATTERN"}, {"SNARE HITS", "HITS SPREAD EVENLY - SETS SNARE TO EUCLID"}, {"SNARE ROTATE", "SHIFTS THE SNARE EUCLID PATTERN"}, {"HAT HITS", "HITS SPREAD EVENLY - SETS HAT TO EUCLID"}, {"HAT ROTATE", "SHIFTS THE HAT EUCLID PATTERN"},
+		{"DRUM LEVEL", "DRUM VOLUME"}, {"KICK TUNE", "KICK PITCH, LIVE, IN SEMITONES"}, {"SNARE TUNE", "SNARE, CLAP, RIM PITCH"}, {"HAT TUNE", "HATS + CRASH PITCH"}, {"KICK CHANCE", "HOW OFTEN EACH KICK PLAYS"}, {"SNARE CHANCE", "HOW OFTEN EACH SNARE PLAYS"}, {"HAT CHANCE", "HOW OFTEN EACH HAT PLAYS: LOWER = LOOSER"}, {"MUTE", "SILENCE ROWS, KEEP THE PATTERN"}, {"DRUM POLY", "REPEATED HITS RING OVER EACH OTHER"}, {"MUTATE", "HOW MUCH THE MUT BUTTON CHANGES THE BEAT"}, {"GET WAVETABLES", "PRESS > TO DOWNLOAD THE SYRUP PACK (WI-FI)"}, {"UPDATE SYRUP", "PRESS > TO INSTALL THE NEWEST BUILD (WI-FI)"}, {"NET > TABLE", "PRESS >: RANDOM WEB PAGE BYTES -> WAVETABLE"}, {"GRAINS", "LOOP: PLAY THE SOURCE  KEYS: GRAIN OSCILLATOR"}, {"GRAIN SOURCE", "LOOP RECORDING, OSC A TABLE OR LAST SECOND OF MIC"}, {"CAM WAVE", "LIVE CAMERA TABLE, OR RECORD AN 8 S VIDEO TABLE"}, {"WT SCAN", "SWEEPS OSC A WT POS (1X = TABLE IN 8 S)"}, {"WI-FI MIDI", "PHONE REMOTE, NETWORK MIDI 5004, FM-1 LINK 5008"}, {"NET BUFFER", "FM-1 LINK TIMING: HIGHER = STEADIER, LOWER = SOONER"}, {"SYNTH CH IN", "MIDI CHANNEL THE KEYS PLAY FROM (ALL = ANY FREE ONE)"}, {"SYNTH CH OUT", "KEYS, SEQUENCER, ARP NOTES SENT ON THIS CHANNEL"}, {"CHORD CH IN", "MIDI CHANNEL THAT PLAYS THE CHORD PART"}, {"CHORD CH OUT", "THE CHORD PART'S NOTES SENT ON THIS CHANNEL"}, {"BASS CH IN", "MIDI CHANNEL THAT PLAYS THE BASS PART"}, {"BASS CH OUT", "BASS LINE NOTES SENT ON THIS CHANNEL"}, {"DRUMS CH IN", "GENERAL MIDI DRUM NOTES (36 KICK, 38 SNARE...)"}, {"DRUMS CH OUT", "EVERY DRUM HIT SENT AS A GM NOTE"}, {"CONTROLS", "DEVICE: DPAD=LIST X PLAY Y REC A CHORD B LATCH"}, {"SAFE MODE", "ON: AFTER A CRASH, THE NEXT START RUNS PLAIN"}, {"BEAT LIGHT", "SCREENS FLASH ON ARP / SEQ STEPS"}, {"TAPE ALIGN", "MS: + PULLS NEW TAKES EARLIER, - LATER"}, {"CLICK", "METRONOME: COUNT-IN / RECORDING / ALWAYS (NEVER ON TAPE)"}, {"CLICK LEVEL", "METRONOME VOLUME"}, {"SEQ RATE", "A STEP IS A 16TH, A 32ND OR AN 8TH"}, {"REC QUANT", "16TH, 8TH, 32ND, OR OFF (KEEPS YOUR TIMING)"}, {"FX ON CORE 2", "MASTER EFFECTS ON THE SECOND CPU CORE (+5 MS)"}, {"LAYERS", "SOFT: A NOTE'S UNISON ON ONE CHANNEL (MANY MORE NOTES)"}, {"DSP GRIT", "DSP INTERPOLATION: LINEAR = DULLER, RAW = ALIASED CRUNCH"}, {"FILTER SCREAM", "LOW PASS RINGS BY ITSELF (NEEDS MASTER FX ON)"}, {"MIX OVERDRIVE", "DSP CHANNELS PAST FULL, CLIPPED AT 16 BITS"}, {"ECHO PITCH", "CHIP ECHO REPLAYED FASTER / SLOWER: REPEATS SHIFT"}, {"EUCLID STEPS", "LENGTH OF EUCLID ROWS: UNDER 16 = POLYRHYTHM"}, {"KICK HITS", "HITS SPREAD EVENLY - SETS KICK TO EUCLID"}, {"KICK ROTATE", "SHIFTS THE KICK EUCLID PATTERN"}, {"SNARE HITS", "HITS SPREAD EVENLY - SETS SNARE TO EUCLID"}, {"SNARE ROTATE", "SHIFTS THE SNARE EUCLID PATTERN"}, {"HAT HITS", "HITS SPREAD EVENLY - SETS HAT TO EUCLID"}, {"HAT ROTATE", "SHIFTS THE HAT EUCLID PATTERN"},
 		{"TRAILS", "VISUALIZER LEAVES TRAILS"}, {"PARTICLES", "SPARKS ON NOTES AND BEATS"}, {"SCANLINES", "CRT SCANLINES ON THE TOP SCREEN"},
 	};
 	for (unsigned i = 0; i < sizeof(H) / sizeof(H[0]); i++) if (!strcmp(H[i][0], n)) return H[i][1];
@@ -5555,6 +5568,41 @@ static void ddTouch(int x, int y) {   // a fresh press while it's open
 	if (c < 0 || c >= cols || r < 0 || r >= rows || i >= n) return;
 	if (gDd.v) *gDd.v = i;
 	if (gDd.fn) gDd.fn(i);
+}
+static char gKbDone[24];
+static void sessDue(int w);
+#define KB_R0 46
+#define KB_RH 34
+static const char* KB_ROWS[4] = {"1234567890", "QWERTYUIOP", "ASDFGHJKL-", "ZXCVBNM.'!"};
+static void kbDraw(void) {
+	if (!gKb.open) return;
+	rect(0, 0, 320, 240, RGB3(TH->bg));
+	rect(0, 0, 320, 18, RGB3(TH->tab)); text(6, 5, gKb.hint ? gKb.hint : "NAME", 1, RGB3(TH->tabTxt)); text(320 - 6 - 6 * 8, 5, "CANCEL", 1, RGB3(TH->tabTxt));
+	rect(4, 22, 312, 20, RGB3(TH->kbBg)); { char t[20]; snprintf(t, sizeof t, "%s_", gKb.buf); text(10, 28, t, 1, RGB3(TH->val)); }
+	for (int r = 0; r < 4; r++) for (int c = 0; c < 10; c++) {
+		int x = 2 + c * 32, y = KB_R0 + r * KB_RH; char k[2] = {KB_ROWS[r][c], 0};
+		rect(x, y, 30, KB_RH - 3, RGB3(TH->tab)); text(x + 11, y + 12, k, 1, RGB3(TH->tabTxt));
+	}
+	int y = KB_R0 + 4 * KB_RH;
+	rect(2, y, 126, 240 - y - 2, RGB3(TH->tab)); text(2 + 63 - 20, y + 20, "SPACE", 1, RGB3(TH->tabTxt));
+	rect(130, y, 92, 240 - y - 2, RGB3(TH->tab)); text(130 + 46 - 12, y + 20, "DEL", 1, RGB3(TH->tabTxt));
+	rect(224, y, 94, 240 - y - 2, RGB3(TH->keyOn)); text(224 + 47 - 8, y + 20, "OK", 1, RGB3(TH->ink));
+}
+static void kbFinish(int ok) {   // OK / CANCEL (cancel: a patch keeps its name, a session its random one)
+	int what = gKb.what; gKb.open = 0;
+	char nm[24]; snprintf(nm, sizeof nm, "%s", ok && gKb.buf[0] && gKb.buf[0] != ' ' ? gKb.buf : gKb.def);
+	if (what == 1) { if (ok) patchSaveTo(gKb.slot, nm); else say("NOT SAVED"); }
+	if (what == 2) { snprintf(gKbDone, sizeof gKbDone, "%s", nm); sessDue(4); }
+}
+static void kbTouch(int x, int y) {   // a fresh press
+	int n = (int)strlen(gKb.buf);
+	if (y < 18) { if (x >= 240) kbFinish(gKb.what == 2); return; }   // CANCEL (a session still saves, under its random name)
+	if (y >= KB_R0 && y < KB_R0 + 4 * KB_RH) { int r = (y - KB_R0) / KB_RH, c = (x - 2) / 32; if (c < 0 || c > 9) return; if (n < 13) { gKb.buf[n] = KB_ROWS[r][c]; gKb.buf[n + 1] = 0; } return; }
+	if (y >= KB_R0 + 4 * KB_RH) {
+		if (x < 128) { if (n < 13 && n > 0) { gKb.buf[n] = ' '; gKb.buf[n + 1] = 0; } }
+		else if (x < 222) { if (n > 0) gKb.buf[n - 1] = 0; }
+		else { while (n > 0 && gKb.buf[n - 1] == ' ') gKb.buf[--n] = 0; kbFinish(1); }
+	}
 }
 static int gLane = 0;
 static const char* LANE_NAMES[5] = {"VEL", "GATE", "PROB", "ACC", "SLD"};
@@ -6522,7 +6570,6 @@ static int motionTouch(int x, int y, int press, int release) {
 	if (!gMotOn[l]) gMotOn[l] = 1;   // drawing a lane switches it on
 	gEdited = 1; return 1;
 }
-static int gLrIn = 0;   // L / R moving into a tab: 1 its first sub page, -1 its last
 static int gModView = 0, gModOn = 0, gLastTX = 0, gLastTY = 0;   // view: 0 matrix, 1 LFO 1+2, 2 draw LFO 3, 3 draw LFO 4, 4 motion
 // MATRIX view: the 8 mod slots as two columns, source on the left, destination on the right, a line between them.
 // Tap a box to pick from a list; drag along the line to set the amount (centre 0, right +100, left -100).
@@ -7381,7 +7428,7 @@ static const char* pnlShort(const char* n) {   // a slider's name in 4 letters
 // LIST: a choice opens every option at once; tap one (or D-pad + A, B closes)
 #define LS_MAX 64
 enum { LS_PARAM, LS_COND, LS_RATE, LS_LEN, LS_EUCL, LS_BARS, LS_SESS, LS_NEWS };
-static int gSessWant = -1, gSessDue = 0, gSessClear = 0; static int gLsSess[LS_MAX];   // LOAD SESSION: the one picked (0 = the EXAMPLE); the list's slots
+static int gSessWant = -1, gSessDue = 0, gSessClear = 0; static void sessDue(int w) { gSessDue = w; } static int gLsSess[LS_MAX];   // LOAD SESSION: the one picked (0 = the EXAMPLE); the list's slots
 static int gLs = 0, gLsN, gLsCur, gLsTop, gLsKind; static Param* gLsP; static char gLsTitle[24]; static char gLsNm[LS_MAX][14];
 static void lsOpenParam(Param* p); static void lsOpenBars(void);
 static void drawPhoneLink(void);
@@ -7763,7 +7810,7 @@ static int themePickTouch(int x, int y) {   // 1 = picked or closed
 	gTheme = i; gThemePick = 0; gBrightSaveDue = 1; char m[32]; snprintf(m, sizeof(m), "THEME: %s", THEME_NAMES[i]); say(m); return 1;
 }
 static void drawBottomBody(int base, const u8* on, int helpOn, int latch);
-static void drawBottom(int base, const u8* on, int helpOn, int latch) { drawBottomBody(base, on, helpOn, latch); ddDraw(); }
+static void drawBottom(int base, const u8* on, int helpOn, int latch) { drawBottomBody(base, on, helpOn, latch); ddDraw(); kbDraw(); }
 static void drawBottomBody(int base, const u8* on, int helpOn, int latch) {
 	if (gThemePick) { drawThemePick(); return; }
 	if (gLs) { drawLs(); return; }
@@ -8061,7 +8108,7 @@ static int chipRate(float f) {   // a PSG square takes 8 timer ticks per cycle; 
 }
 static void chipStop(SVoice* v) {
 	if (v->chipCh < 8 || v->chipCh > 13) { v->chipCh = -1; return; }   // (a voice cleared to 0 has no chip channel either)
-	if (gCsndOK) CSND_SetPlayState(v->chipCh, 0);
+	if (gCsndOK) { CSND_SetPlayState(v->chipCh, 0); gCsPend = 1; }
 	gChipOwner[v->chipCh - 8] = -1; v->chipCh = -1;
 }
 static void chipStart(SVoice* v, int vi) {
@@ -13304,16 +13351,6 @@ int main(void) {
 		}
 		if (gN3 > 0 && (kDown & KEY_ZL)) { liveRecToggle(); topDirty = botDirty = 1; }   // ZL: live REC (with the count-in)
 		static int tabWant = -1;   // DEVICE, web: a tap on the top's tabs (0 PATCH, 1-8 OSC..MIX, 9 VIS, 10 HW)
-		if ((kDown & (KEY_L | KEY_R)) && tabWant < 0 && !gPads && !gMixOn) {   // L / R step through a tab's sub pages first (OSC A > B > SUB, FILTER > ENV 1 > 2 > 3+4, MATRIX > LFOS > MOTION, ROLL > DRUMS), then on to the next tab
-			int d = (kDown & KEY_R) ? 1 : -1, done = 0; const char* nm = NULL;
-			static const char* FS[4] = {"FILTER", "ENV 1", "ENV 2", "ENV 3+4"}, * MV[5] = {"MATRIX", "LFO 1+2", "LFO 3", "LFO 4", "MOTION"};
-			if (page >= 1 && page <= 3 && page + d >= 1 && page + d <= 3) { page += d; nm = PAGE_NAMES[page]; done = 1; }
-			else if (page == 4 && gPnlSub[1] + d >= 0 && gPnlSub[1] + d <= 3) { gPnlSub[1] += d; nm = FS[gPnlSub[1]]; done = 1; }
-			else if (page == 5 && gModView + d >= 0 && gModView + d <= 4) { gModView += d; gMxDrag = -1; gMxPick = -1; gLfPick = -1; nm = MV[gModView]; done = 1; }
-			else if ((page == 7 && d > 0) || (page == 11 && d < 0)) { page = page == 7 ? 11 : 7; nm = page == 7 ? "PIANO ROLL" : "DRUMS"; done = 1; }
-			if (done) { say(nm); kDown &= ~(KEY_L | KEY_R); topDirty = botDirty = 1; }
-			else gLrIn = d;   // into the next tab: going left lands on its last sub page
-		}
 		if ((kDown & (KEY_L | KEY_R)) || tabWant >= 0) {   // shoulders: the bottom screen's tabs, left / right (OSC FILT MOD VOICE FX SEQ PADS); octaves are the OCT buttons
 			int d = (kDown & KEY_R) ? 1 : -1, cur = gMixOn ? 7 : gPads ? 6 : chipOfPage(page), b = cur < 0 ? (d > 0 ? 0 : NCHIP - 1) : (cur + d + NCHIP) % NCHIP;
 			if (!gCtl) {   // DEVICE: L / R step through every part of the device, in the order the top's tabs show them: PATCH, OSC ... MIX, VIS, HW
@@ -13329,11 +13366,10 @@ int main(void) {
 				gPads = 0;
 				static const int PG[6] = {1, 4, 5, 6, 10, 7}; page = PG[b];
 				if (b == 2) { gMxDrag = -1; gMxPick = -1; gLfPick = -1; }
-				if (gLrIn) { int last = gLrIn < 0; if (b == 0) page = last ? 3 : 1; if (b == 1) gPnlSub[1] = last ? 3 : 0; if (b == 2) gModView = last ? 4 : 0; if (b == 5) page = last ? 11 : 7; }
 			}
 			static const char* TN[NCHIP] = {"OSC", "FILTER", "MOD", "VOICE", "FX", "SEQ", "PADS", "MIX"}; say(TN[b]);
 			topDirty = botDirty = 1;
-			lrDone:; gLrIn = 0;
+			lrDone:;
 		}
 		if (startAct == 0) { browseSave(); if (gSaveArm >= 0) browseSave(); }   // one press from the menu: no "A again"
 		if (startAct == 1) page = 0;
@@ -13605,7 +13641,8 @@ int main(void) {
 		if (!touching) gDdHold = 0;
 		if (touching) {
 			touchPosition t; hidTouchRead(&t);
-			if (gDd.n || gDdHold) { if (!prevTouch && gDd.n && !gDdHold) ddTouch(t.px, t.py); if (!prevTouch) gDdHold = 1; topDirty = botDirty = botAgain = 1; }   // DROPDOWN
+			if (gKb.open) { if (!prevTouch) kbTouch(t.px, t.py); topDirty = botDirty = botAgain = 1; }   // NAME KEYBOARD
+			else if (gDd.n || gDdHold) { if (!prevTouch && gDd.n && !gDdHold) ddTouch(t.px, t.py); if (!prevTouch) gDdHold = 1; topDirty = botDirty = botAgain = 1; }   // DROPDOWN
 			else if (gThemePick) { if (!prevTouch && themePickTouch(t.px, t.py)) topDirty = botDirty = topAgain = botAgain = 1; }
 			else if (gLs) { if (!prevTouch && lsTouch(t.px, t.py)) topDirty = botDirty = topAgain = botAgain = 1; }
 			else if (gPhoneLink) { if (!prevTouch && t.py < 20 && t.px >= 262) { gPhoneLink = 0; botDirty = botAgain = 1; }
@@ -13710,6 +13747,7 @@ int main(void) {
 		if (gGridOn && prevTouch && !touching && gridTouch(gLastTX, gLastTY, 0, 1)) { botDirty = 1; topDirty = 1; }
 		if (gSlDrag >= 0 && prevTouch && !touching && xyTouch(gLastTX, gLastTY, 0, 1)) botDirty = 1;
 		if (xyGlideTick(dt) && xyShown()) botDirty = 1;
+		safeOptTick();
 		{ int was = gMorphOk; morphTick(); if (gMorphOk && !was && xyShown()) botDirty = 1; }   // PATCH MORPH
 		if (!touching) {   // FOLLOW: the piano roll and the drum grid turn the page with the playhead
 			if (gRollFollow && gSeqPlaying && gSeqPos >= 0 && gSeqPos / ROLL_VIEW != gRollPg) { gRollPg = gSeqPos / ROLL_VIEW; if (gGridOn) botDirty = 1; }
@@ -13853,8 +13891,9 @@ int main(void) {
 		if (gUserSaveDue) { gUserSaveDue = 0; WHERE("USER SAVE"); if (!userSave()) say("COULDN'T SAVE THE PATCH TO THE SD CARD"); }
 		if (gSessDue) { int w = gSessDue; gSessDue = 0;   // SESSIONS: the file work, with the voice lock let go
 			if (w == 3) { int n = sessionLoadFiles(); LightLock_Lock(&gVoiceLock); sessionLoadApply(n < 0 ? 0 : n); LightLock_Unlock(&gVoiceLock); topDirty = botDirty = 1; }
-			else { char def[24], nm[24]; sessionRandomName(def, sizeof(def));   // the name: the keyboard, a random one already typed in (cancel keeps it)
-				LightLock_Lock(&gVoiceLock); gAskHint = "NAME THIS SESSION"; if (!askName(def, nm, sizeof(nm))) snprintf(nm, sizeof(nm), "%s", def); seqSnap(); lastSnap(); LightLock_Unlock(&gVoiceLock);
+			else if (w == 1 || w == 2) { char def[24]; sessionRandomName(def, sizeof(def)); gKb.sess = w; kbOpen(2, "NAME THIS SESSION", def); topDirty = botDirty = 1; }   // the name: the keyboard, a random one already typed in (cancel keeps it)
+			else { char nm[24]; snprintf(nm, sizeof nm, "%s", gKbDone); w = gKb.sess;   // 4: the keyboard's done
+				LightLock_Lock(&gVoiceLock); seqSnap(); lastSnap(); LightLock_Unlock(&gVoiceLock);
 				int n = sessionSaveNow(); char m[48]; if (n > 0) sessionNameWrite(n, nm);
 				if (w == 2) { gSessClear = 1; snprintf(m, sizeof(m), "SAVED %s - NEW SESSION", nm); } else snprintf(m, sizeof(m), n > 0 ? "SAVED: %s (SESSION %d)" : "COULDN'T SAVE THE SESSION", nm, n); say(m); } }
 		if (gSeqSaveDue && !(gSaveBusy & SV_SEQ)) { gSeqSaveDue = 0; LightLock_Lock(&gVoiceLock); seqSnap(); LightLock_Unlock(&gVoiceLock); saverWant(SV_SEQ); }
