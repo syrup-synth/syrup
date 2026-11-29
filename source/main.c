@@ -1004,7 +1004,9 @@ static void gateTick(float dt, int seqStep) {   // audio tick, every 5 ms piece
 	gGateG += (tgt - gGateG) * 0.5f;   // ~10 ms edges: a chop, not a click
 }
 static void mixRampTick(void) {   // audio tick, voice lock held
-	static float lastG = -1, lastGate = 1; float g = gAutoGain * gGateG; int gch = g != lastG; lastG = g; (void)lastGate;
+	static float lastG = -1, lastGate = 1, ag = -1;
+	{ float d = gAutoGain - (ag < 0 ? (ag = gAutoGain) : ag); ag += d * (d < 0 ? 0.35f : 0.08f); }   // the limiter eased in every 5 ms: it used to jump 60 % in one step when a loud chord came in, a click on everything already sounding
+	float g = ag * gGateG; int gch = fabsf(g - lastG) > 1e-5f; if (gch) lastG = g; (void)lastGate;
 	for (int c = 0; c < NCH; c++) if (gMixLive[c]) {
 		if (gSoftC[c].on) { gSoftC[c].ag = g; float m[12]; int moved = 0;   // a SOFT carrier: the limiter / gate go to its render (smooth); its volume is the envelope's ramp alone
 			for (int k = 0; k < 12; k++) { float d = gMixTgt[c][k] - gMixCur[c][k]; if (d > 1e-5f || d < -1e-5f) { gMixCur[c][k] += fabsf(d) < 0.002f ? d : d * (d > 0 ? 0.5f : 0.75f); moved = 1; } }
@@ -3438,7 +3440,8 @@ static void q_tblmetal(SPatch* p) { p->master = 0.5f; DRUMSYN(6); OB.on = 1; OB.
 static void q_tblzap(SPatch* p) { p->master = 0.55f; DRUMSYN(7); ENV1(0.001f, 0, 0.3f, 0, 0.15f); ENV2(0, 0, 0.2f, 0, 0.1f); MOD(3, SRC_ENV2, DST_PITCH, 1.0f); p->lofiBits = 2; }
 // CHIP ARPS: one key, a whole chord rolled by the arp at tracker speed, the way the C64 / NES / Game Boy faked chords
 static void h_arpc64(SPatch* p) { p->master = 0.55f; OA.table = T_PWM; OA.pos = 0.3f; LFO(0, LS_TRI, 0, 0.4f); MOD(2, SRC_LFO1, DST_APOS, 0.35f); p->chord = 2; ARP(1, 5, 1, 0.95f); ENV1(0.001f, 0, 0.4f, 0.8f, 0.12f); p->lofiBits = 1; }
-static void h_arpnes(SPatch* p) { p->master = 0.55f; OA.level = 0.0f; CHIP(0.8f, 1, 0); p->chord = 1; ARP(3, 5, 1, 0.9f); ENV1(0.001f, 0, 0.3f, 0.8f, 0.06f); p->lofiBits = 2; }
+static void h_arpnes(SPatch* p) { p->master = 0.55f; OA.table = T_PWM; OA.pos = 0.25f; OA.level = 0.45f; CHIP(0.6f, 1, 0);   // (the pulse on the DSP too: the chip's square alone was silent on some systems)
+	 p->chord = 1; ARP(3, 5, 1, 0.9f); ENV1(0.001f, 0, 0.3f, 0.8f, 0.06f); p->lofiBits = 2; }
 static void h_arpgb(SPatch* p) { p->master = 0.55f; OA.table = T_BASIC; OA.pos = TRI; OA.warp = W_QUANT; OA.warpAmt = 0.7f; p->chord = 7; ARP(1, 4, 2, 0.8f); ENV1(0.002f, 0, 0.25f, 0.7f, 0.08f); p->lofiBits = 4; p->lofiRate = 0.25f; }
 static void h_arpdemo(SPatch* p) { p->master = 0.5f; OA.level = 0.4f; OA.table = T_PWM; OA.pos = 0.15f; CHIP(0.5f, 2, 0); p->chord = 6; ARP(1, 5, 2, 0.9f); ENV1(0.001f, 0, 0.3f, 0.7f, 0.2f); DLYS(0.3f, S8D, DL_TAPE); p->lofiBits = 2; }
 static void h_arppower(SPatch* p) { p->master = 0.6f; OA.level = 0.3f; OA.table = T_PWM; OA.pos = 0.5f; OA.oct = -1; CHIP(0.6f, 3, -1); p->chord = 3; ARP(3, 3, 2, 0.6f); ENV1(0.001f, 0, 0.2f, 0.6f, 0.05f); p->lofiBits = 2; }
@@ -3483,7 +3486,7 @@ static void c_canyon(SPatch* p) { p->master = 0.55f; OA.table = T_PWM; OA.pos = 
 static void c_crushbell(SPatch* p) { p->master = 0.55f; OA.table = T_HARMONIX; OA.pos = 0.7f; CHIP(0.35f, 0, 1); ENV1(0.001f, 0, 0.9f, 0.0f, 0.9f); p->lofiBits = 3; p->lofiRate = 0.45f;
 	p->csEcho = 0.4f; p->csEchoFb = 0.55f; p->csEchoT = 3; REVB(0.2f, RV_PLATE); }
 static void c_choir8(SPatch* p) { p->master = 0.6f; OA.table = T_VOWELS; OA.uni = 2; OA.detune = 10; OA.level = 0.5f; CHIP(0.55f, 2, 0); ENV1(0.25f, 0, 1.0f, 0.9f, 0.8f);
-	LFO(0, LS_TRI, 0, 0.15f); MOD(2, SRC_LFO1, DST_APOS, 0.5f); ORBIT(0.9f, 0.12f); p->lofiBits = 5; REVB(0.35f, RV_HALL); }
+	LFO(0, LS_TRI, 0, 0.15f); MOD(2, SRC_LFO1, DST_APOS, 0.5f); ORBIT(0.9f, 0.12f); p->lofiBits = 3; REVB(0.35f, RV_HALL); }   // (4 BIT turned the quiet pad into noise)
 static void c_capturedub(SPatch* p) { p->master = 0.6f; OA.table = T_BASIC; OA.pos = TRI; OA.level = 0.4f; CHIP(0.6f, 3, -1); ENV1(0.002f, 0, 0.25f, 0.0f, 0.2f);
 	p->csEcho = 0.75f; p->csEchoFb = 0.8f; p->csEchoT = 1; DLYS(0.3f, S4D, DL_DUB); OUTF(OF_L24, 0.5f, 0.3f, 0.2f, 0.3f); }
 static void c_twochips(SPatch* p) { p->master = 0.55f; OA.table = T_SYNC; OA.pos = 0.3f; OA.level = 0.45f; CHIP(0.6f, 1, -1); ARP(1, 3, 2, 0.55f); ENV1(0.001f, 0, 0.2f, 0.3f, 0.1f);
@@ -5522,6 +5525,34 @@ static int pageStripTouch(int x) {   // press on the strip
 	if (gSeqLen < i * ROLL_VIEW + 1) { gSeqLen = (i + 1) * ROLL_VIEW; char m[32]; snprintf(m, sizeof(m), "PATTERN: %d STEPS", gSeqLen); say(m); }
 	return 1;
 }
+// DROPDOWNS: a button that used to step one value per tap opens the whole list over the bottom screen instead;
+// tap one to pick it, anywhere else (or the title) closes it
+typedef void (*DdFn)(int);
+static struct { int* v; int n; const char* const* nm; DdFn fn; char title[28]; } gDd;
+static int gDdHold = 0;   // the finger that picked: ignored until it lifts
+static void ddOpen(const char* title, int* v, int n, const char* const* nm, DdFn fn) { gDd.v = v; gDd.n = n; gDd.nm = nm; gDd.fn = fn; snprintf(gDd.title, sizeof gDd.title, "%s", title); gDdHold = 1; }
+static void ddGeom(int* cols, int* rows, int* rh, int* cw) { int c = gDd.n <= 13 ? 1 : gDd.n <= 26 ? 2 : 3; *cols = c; *rows = (gDd.n + c - 1) / c; *rh = (240 - 20) / *rows; if (*rh > 18) *rh = 18; *cw = 316 / c; }
+static void ddDraw(void) {
+	if (!gDd.n) return;
+	int cols, rows, rh, cw; ddGeom(&cols, &rows, &rh, &cw);
+	rect(0, 0, 320, 240, RGB3(TH->bg));
+	rect(0, 0, 320, 18, RGB3(TH->tab)); text(6, 5, gDd.title, 1, RGB3(TH->tabTxt)); text(320 - 6 - 5 * 8, 5, "CLOSE", 1, RGB3(TH->tabTxt));
+	for (int i = 0; i < gDd.n; i++) {
+		int x = 2 + (i / rows) * cw, y = 20 + (i % rows) * rh, on = gDd.v && *gDd.v == i;
+		rect(x, y, cw - 2, rh - 2, RGB3(on ? TH->keyOn : TH->tab));
+		char t[40]; int mx = (cw - 10) / 8; if (mx > 39) mx = 39; snprintf(t, sizeof t, "%.*s", mx, gDd.nm[i] ? gDd.nm[i] : "");
+		const u8* c = on ? TH->ink : TH->tabTxt; text(x + 4, y + (rh - 2) / 2 - 4, t, 1, c[0], c[1], c[2]);
+	}
+}
+static void ddTouch(int x, int y) {   // a fresh press while it's open
+	int cols, rows, rh, cw; ddGeom(&cols, &rows, &rh, &cw);
+	int n = gDd.n; gDd.n = 0;
+	if (y < 20) return;
+	int c = (x - 2) / cw, r = (y - 20) / rh, i = c * rows + r;
+	if (c < 0 || c >= cols || r < 0 || r >= rows || i >= n) return;
+	if (gDd.v) *gDd.v = i;
+	if (gDd.fn) gDd.fn(i);
+}
 static int gLane = 0;
 static const char* LANE_NAMES[5] = {"VEL", "GATE", "PROB", "ACC", "SLD"};
 static void outlineP(int x, int y, int w, int h, const u8* c) { outline(x, y, w, h, c[0], c[1], c[2]); }
@@ -5953,7 +5984,7 @@ static int gridTouch(int x, int y, int press, int release) {   // 1 = redraw
 	if (PRB && y >= VEL_Y - 2) return 0;
 	if (gSeqPart == 1) return chordGridTouch(x, y, press, release);
 	if (PRB && x >= ROLL_KW) return partRollTouch(x, y, press);
-	if (press && y >= VEL_Y - 2 && x < ROLL_KW) { gLane = (gLane + 1) % 5; return 1; }   // the lane's name: the next lane
+	if (press && y >= VEL_Y - 2 && x < ROLL_KW) { ddOpen("LANE", &gLane, 5, LANE_NAMES, NULL); return 1; }   // the lane's name: every lane
 	if (y >= VEL_Y - 2 && x >= ROLL_KW && !gGtKeys && (press || gGtSt == -2)) {   // the lane
 		static int paint = -1;
 		int st = RP0 + (int)((x - ROLL_KW) / ROLL_CW); if (st < RP0 || st >= RP0 + ROLL_VIEW) return 0;
@@ -6174,6 +6205,7 @@ static void ctSet(int st, int d, int L, int q) {   // a chord on st for L steps:
 }
 static int gPadBass = 0;   // BASS: 0 off, 1 HOLD (the root an octave under the chord), 2.. a bass LINE playing a rhythm
 static void bassStop(void);
+static void ddBass(int i); static void ddProg(int i);
 static void padPreset(int style, int idx) {   // CHORD 13-18 (PADS + BASS): their bass style and progression, on the pads
 	static const s8 PB[6][2] = {{6, 11}, {5, 3}, {3, 2}, {7, 5}, {9, 1}, {11, 17}};   // WALK ii V I vi, OCTV I vi IV V, OFFB vi IV I V, FUNK I IV V IV, REGG I V vi IV, GALP i VI VII i
 	if (style != 5 || idx < 12 || idx > 17) return;
@@ -6309,8 +6341,8 @@ static int padsTouch(int base, int x, int y, int press, float* velOut) {   // 1 
 			if (osGetTime() - gPpT < PAD_SETTLE) return 0;
 			progGo(base, k, 1); *velOut = 0.8f; return 1;
 		}
-		if (x >= 94 && x < 128) { gPadBass = (gPadBass + 1) % NBASS; bassStop(); say(BASS_LONG[gPadBass]); return 1; }
-		if (x < 94) { gProg = (gProg + 1) % NPROG; gProgAt = -1; if (!gProg && gProgAuto) { gProgAuto = 0; playSet(NULL, 0, 0.8f); } return 1; }
+		if (x >= 94 && x < 128) { ddOpen("BASS", &gPadBass, NBASS, BASS_LONG, ddBass); return 1; }
+		if (x < 94) { ddOpen("PROGRESSION", &gProg, NPROG, PROG_NAMES, ddProg); return 1; }
 		if (!gProg) return 0;
 		if (x >= 280) { gProgAuto = !gProgAuto; gProgAt = -1; if (!gProgAuto) playSet(NULL, 0, 0.8f); else if (gSeqMode != 1) transportToggle(); say(gProgAuto ? "AUTO: A CHORD A BAR, WITH PLAY" : "AUTO OFF"); return 1; }   // AUTO rides the one transport (and starts it)
 		int k = (x - 128) / 38; if (x < 128 || k > 3) return 0;
@@ -6343,6 +6375,8 @@ static int padsTouch(int base, int x, int y, int press, float* velOut) {   // 1 
 	gStrumZone = z;
 	return 1;
 }
+static void ddBass(int i) { (void)i; bassStop(); say(BASS_LONG[gPadBass]); }
+static void ddProg(int i) { (void)i; gProgAt = -1; if (!gProg && gProgAuto) { gProgAuto = 0; playSet(NULL, 0, 0.8f); } }
 static void bassStop(void) { if (gBassNote >= 0) { gVoicePart = 2; voiceFade(gBassNote, 0.04f); gVoicePart = 0; gBassNote = -1; } gBassStep = -1; }
 static int bassNoteOf(char c) {   // a line's letter -> a note, from the pad that's held, an octave under the chord
 	int b = gPadBase, p = gPadSel, r = padDeg(b, p) - 12;
@@ -6460,14 +6494,16 @@ static void drawMotion(void) {
 	}
 }
 static int gMotDrawL = -1, gMotPrevI = -1;
+static const char* MOTBAR_NAMES[4] = {"LOOP 1 BAR", "LOOP 2 BARS", "LOOP 4 BARS", "LOOP 8 BARS"};
+static void ddEdited(int i) { (void)i; gEdited = 1; }
 static int motionTouch(int x, int y, int press, int release) {
 	if (release) { gMotDrawL = -1; gMotPrevI = -1; return 0; }
-	if (press && y >= 40 && y < 56 && x < 96) { gMotBars = (gMotBars + 1) % 4; gEdited = 1; return 1; }
+	if (press && y >= 40 && y < 56 && x < 96) { ddOpen("MOTION LOOP", &gMotBars, 4, MOTBAR_NAMES, ddEdited); return 1; }
 	int l = (y - MOT_Y) / MOT_LH; if (y < MOT_Y || l < 0 || l >= NMOT) { gMotPrevI = -1; return 0; }
 	int ly = y - MOT_Y - l * MOT_LH, h = MOT_LH - 4;
 	if (x < 76) {
 		if (!press) return 0;
-		if (ly < 16) gMotTgt[l] = (gMotTgt[l] + 1) % NMTGT;
+		if (ly < 16) { ddOpen("MOTION LANE MOVES", &gMotTgt[l], NMTGT, MTGT_NAMES, ddEdited); return 1; }
 		else if (x < 38) gMotOn[l] = !gMotOn[l];
 		else { if (gMotRec == l) gMotRec = -1; else { gMotRec = l; gMotRecArmed = 1; say("MOTION: REC STARTS AT THE NEXT LOOP"); } }
 		gEdited = 1; return 1;
@@ -6778,7 +6814,7 @@ static int shapeTouch(int x, int y, int press, int release) {   // 1 = redraw
 	if (gShapeView == 2) {
 		if (press && y >= WORK_B - 16) {
 			if (x < 236) { int i = (x - 6) / 46; if (i >= 0 && i < 5) { gFiltType = i; gEdited = 1; } }
-			else { gFilt2 = (gFilt2 + 1) % 3; gEdited = 1; }
+			else ddOpen("FILTER 2", &gFilt2, 3, FILT2_NAMES, ddEdited);
 			return 1;
 		}
 		if (press) gShDrag = 0;
@@ -6836,8 +6872,7 @@ static int modViewTouch(int x, int y, int press, int release) {   // 1 = redraw
 	if (gModView == 0) return matrixTouch(x, y, press, release);
 	if (gModView == 1) return lfo12Touch(x, y, press, release);
 	int k = gModView - 2;
-	if (press && y >= 220 && x >= 214) { gDlTrig[k] = (gDlTrig[k] + 1) % 3; gEdited = 1;
-		say(gDlTrig[k] == 0 ? "TRIG FREE: RUNS ON ITS OWN" : gDlTrig[k] == 1 ? "TRIG NOTE: RESTARTS FOR EACH NOTE" : "TRIG ONCE: PLAYS ONCE PER NOTE, LIKE AN ENVELOPE"); return 1; }
+	if (press && y >= 220 && x >= 214) { static const char* const TN[3] = {"FREE: RUNS ON ITS OWN", "NOTE: RESTARTS FOR EACH NOTE", "ONCE: PLAYS ONCE PER NOTE"}; ddOpen("TRIG", &gDlTrig[k], 3, TN, ddEdited); return 1; }
 	if (press && y >= 202 && y < 218) {   // shape presets
 		int b = (x - 8) / 61;
 		for (int i = 0; i < 64; i++) {
@@ -7723,7 +7758,9 @@ static int themePickTouch(int x, int y) {   // 1 = picked or closed
 	int k = r * TP_COLS + c; if (k >= NVTH) return 0; int i = VTH[k];
 	gTheme = i; gThemePick = 0; gBrightSaveDue = 1; char m[32]; snprintf(m, sizeof(m), "THEME: %s", THEME_NAMES[i]); say(m); return 1;
 }
-static void drawBottom(int base, const u8* on, int helpOn, int latch) {
+static void drawBottomBody(int base, const u8* on, int helpOn, int latch);
+static void drawBottom(int base, const u8* on, int helpOn, int latch) { drawBottomBody(base, on, helpOn, latch); ddDraw(); }
+static void drawBottomBody(int base, const u8* on, int helpOn, int latch) {
 	if (gThemePick) { drawThemePick(); return; }
 	if (gLs) { drawLs(); return; }
 	if (gPhoneLink) { drawPhoneLink(); return; }
@@ -8569,13 +8606,14 @@ static int tapeTouch(int x, int y, int press, int release) {
 	if (press && y >= TP_Y && y < TP_Y + 17) {
 		int b = (x - 4) / 63;
 		if (b == 0) { if (gMixOn) { gTapeCont = !gTapeCont; say(gTapeCont ? "LOOPS CONTINUE THROUGH STOP / PLAY" : "LOOPS RESTART WITH PLAY"); } else gPatView = 1; }
-		if (b == 1) { if (gTapeLen) say("ERASE EVERY TRACK TO CHANGE THE LENGTH"); else gTapeLenSel = (gTapeLenSel + 1) % NTLEN; }
+		if (b == 1) { if (gTapeLen) say("ERASE EVERY TRACK TO CHANGE THE LENGTH"); else ddOpen("TAPE LENGTH", &gTapeLenSel, NTLEN, TLEN_NAMES, NULL); }
 		if (b == 2) { if (gPreFor == 1) { gPreFor = 0; say("COUNT-IN STOPPED"); } else if (gTapeRec >= 0) tapeRecStop(0); else tapeRecStart(); }
 		if (b == 3 && gTapeRec < 0) { if (gTapePlay) tapeStopPlay(); else if (gTapeLen) tapeStartPlay(-1); else say("THE TAPE IS EMPTY"); }
 		if (b == 4 && gTapeRec < 0) tapeExport();
 		return 1;
 	}
-	if (press && y >= TP_OPT_Y && y < TP_OPT_Y + 16) { if (x < 160) gPreroll = (gPreroll + 1) % 4; else gClick = (gClick + 1) % 4; return 1; }
+	if (press && y >= TP_OPT_Y && y < TP_OPT_Y + 16) { static const char* const PN[4] = {"COUNT-IN: OFF", "COUNT-IN: 1 BAR", "COUNT-IN: 2 BARS", "COUNT-IN: ON NOTE (WAITS FOR YOU)"}, * const CN[4] = {"CLICK: OFF", "CLICK: COUNT-IN ONLY", "CLICK: WHILE RECORDING", "CLICK: ALWAYS"};
+		if (x < 160) ddOpen("COUNT-IN", &gPreroll, 4, PN, NULL); else ddOpen("CLICK", &gClick, 4, CN, NULL); return 1; }
 	int t = (y - TP_RY) / TP_RH;
 	if (press) gTpDrag = -1;
 	if (y < TP_RY || t < 0 || t >= NTRK) return press;
@@ -11277,6 +11315,10 @@ static u32 hashMix(u32 h, const void* p, int n) { const u8* b = (const u8*)p; fo
 static u32 drumGridHash(void) { u32 h = 2166136261u; h = hashMix(h, gMyDrum, sizeof(gMyDrum)); h = hashMix(h, gDrumX, sizeof(gDrumX)); h = hashMix(h, gDrLen, sizeof(gDrLen));
 	h = hashMix(h, gDrRat, sizeof(gDrRat)); h = hashMix(h, gDrCond, sizeof(gDrCond)); h = hashMix(h, gDrAcc, sizeof(gDrAcc)); return h; }
 static int drumGridEmpty(void) { for (int i = 0; i < DSTEP; i++) { for (int r = 0; r < 3; r++) if (gMyDrum[r][i]) return 0; for (int r = 0; r < 7; r++) if (gDrumX[r][i]) return 0; } return 1; }
+static int beatMayPaste(void);
+static void beatPaste(int b);
+static void ddKit(int i) { (void)i; gDrumWant = gKit; }
+static void ddBeat(int i) { if (beatMayPaste()) { beatPaste(i); gBeatNext = (i + 1) % NBEAT; } }
 static int beatMayPaste(void) {   // 1 = go ahead and replace the grid
 	if (drumGridEmpty() || drumGridHash() == gBeatHash) { gBeatArmed = 0; return 1; }
 	u64 t = osGetTime(); if (gBeatArmed && t - gBeatArmT < 3000) { gBeatArmed = 0; return 1; }
@@ -11445,8 +11487,8 @@ static int drumGridTouch(int x, int y, int press) {   // 1 = redraw
 		if (x >= 241) { int n = drumMutate(gDrMutAmt); gMutFlash = 12; char m[48]; snprintf(m, sizeof m, n ? "MUTATE: %d CHANGES (SELECT+L UNDOES)" : "MUTATE: NOTHING TO CHANGE YET", n); say(m); return 1; }
 		if (x >= 209) { gAccMode = !gAccMode; gDgEditMode = 0; say(gAccMode ? "ACCENT: TAP HITS TO ACCENT THEM (ACC AGAIN: DONE)" : "ACCENT DONE"); return 1; }
 		if (x < 39) { transportToggle(); return 1; }   // the same PLAY / STOP as the piano roll's: one transport
-		if (x < 75) { gKit = (gKit + 1) % NKIT; gDrumWant = gKit; return 1; }
-		if (x < 111) { if (beatMayPaste()) { beatPaste(gBeatNext); gBeatNext = (gBeatNext + 1) % NBEAT; } return 1; }   // BEAT: the next rhythm each tap (your own beat: asked first)
+		if (x < 75) { ddOpen("KIT", &gKit, NKIT, KIT_NAMES, ddKit); return 1; }
+		if (x < 111) { static int pick; pick = gBeatNext > 0 ? gBeatNext - 1 : -1; ddOpen("BEAT", &pick, NBEAT, BEAT_NAMES_, ddBeat); return 1; }   // BEAT: every rhythm (your own beat: asked first)
 		if (x >= 143 && x < 175) {   // MIC: knocks near the mic play and record onto the picked row (tap a row's name to pick)
 			if (gTapRow >= 0) { gTapRow = -1; gDrumRec = 0; gDrumSaveDue = 1; say("MIC TAP OFF"); }
 			else { gTapRow = gDgSel; if (!gDrums) { gDrums = 1; drumsChanged(); } if (gSeqMode != 1) transportToggle(); drumGridMark(); char m[48]; snprintf(m, sizeof(m), "MIC TAP: KNOCK FOR %s (TAP A NAME TO SWITCH)", kitPadName(DG_DRUM[gTapRow])); say(m); }
@@ -13542,9 +13584,11 @@ int main(void) {
 		int base = 48 + 12 * oct, key = -1, touching = !!(kHeld & KEY_TOUCH);
 		if (remPads(base, latch)) topDirty = botDirty = 1;   // the phone's PADS page
 		float vel = 0.8f;
+		if (!touching) gDdHold = 0;
 		if (touching) {
 			touchPosition t; hidTouchRead(&t);
-			if (gThemePick) { if (!prevTouch && themePickTouch(t.px, t.py)) topDirty = botDirty = topAgain = botAgain = 1; }
+			if (gDd.n || gDdHold) { if (!prevTouch && gDd.n && !gDdHold) ddTouch(t.px, t.py); if (!prevTouch) gDdHold = 1; topDirty = botDirty = botAgain = 1; }   // DROPDOWN
+			else if (gThemePick) { if (!prevTouch && themePickTouch(t.px, t.py)) topDirty = botDirty = topAgain = botAgain = 1; }
 			else if (gLs) { if (!prevTouch && lsTouch(t.px, t.py)) topDirty = botDirty = topAgain = botAgain = 1; }
 			else if (gPhoneLink) { if (!prevTouch && t.py < 20 && t.px >= 262) { gPhoneLink = 0; botDirty = botAgain = 1; }
 				else if (!prevTouch && t.py < 20 && t.px >= 96 && t.px < 260) { gPhoneLink = t.px < 176 ? 1 : 2; botDirty = botAgain = 1; } }
