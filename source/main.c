@@ -13083,13 +13083,29 @@ static void sessionNameRead(int k, char* name, int nn, char* when, int wn) {   /
 	char* nl = strchr(b, '\n'); if (nl) { *nl = 0; snprintf(when, wn, "%.20s", nl + 1); char* e = strchr(when, '\n'); if (e) *e = 0; }
 	snprintf(name, nn, "%.20s", b);
 }
+static void sessionMetaWrite(int k);
 static int sessionSaveNow(void) {   // main loop, voice lock let go: write what's live, then copy it into the next slot
 	saverIdle();   // (the SAVER isn't halfway through one of these files)
 	lastWrite(); seqWriteSnap(); myDrumLoad(); myDrumSave();
 	int k = sessionCount() + 1; if (k > 99) return 0;
 	mkdir("sdmc:/3ds", 0777); mkdir("sdmc:/3ds/syrup", 0777); mkdir("sdmc:/3ds/syrup/sessions", 0777);
 	int ok = 1; for (int f = 0; f < 3; f++) { char a[96], b[96]; snprintf(a, sizeof(a), "sdmc:/3ds/syrup/%s", SESS_F[f]); snprintf(b, sizeof(b), "sdmc:/3ds/syrup/sessions/S%02d-%s", k, SESS_F[f]); if (!fileCopy(a, b) && f == 1) ok = 0; }
+	if (ok) sessionMetaWrite(k);
 	gSessAt = k; return ok ? k : 0;
+}
+// A SESSION'S SETTINGS: tempo, key, swing and the rest of what isn't in its patch / patterns / drums files (S00-meta.txt)
+static void sessionMetaWrite(int k) {
+	char p[96]; snprintf(p, sizeof(p), "sdmc:/3ds/syrup/sessions/S%02d-meta.txt", k); FILE* f = fopen(p, "wb"); if (!f) return;
+	fprintf(f, "BPM %d\nROOT %d\nSCALE %d\nSWING %.3f\nROLLCHORD %d\nMIXOUT %.3f\nTSQBARS %d\n", gBPM, gRoot, gScale, gSwing, gRollChord, gMixOut, gTsqBars); fclose(f);
+}
+static int sessionMetaRead(int k) {   // voice lock held. 1 = it had one (older sessions don't)
+	char p[96], ky[16]; snprintf(p, sizeof(p), "sdmc:/3ds/syrup/sessions/S%02d-meta.txt", k); FILE* f = fopen(p, "rb"); if (!f) return 0; float v;
+	while (fscanf(f, "%15s %f", ky, &v) == 2) {
+		if (!strcmp(ky, "BPM") && v >= 30 && v <= 300) gBPM = (int)v; else if (!strcmp(ky, "ROOT") && v >= 0 && v < 12) gRoot = (int)v; else if (!strcmp(ky, "SCALE") && v >= 0 && v < NSCALES) gScale = (int)v;
+		else if (!strcmp(ky, "SWING") && v >= 0 && v <= 0.6f) gSwing = v; else if (!strcmp(ky, "ROLLCHORD") && v >= 0 && v < NCHORD) gRollChord = (int)v; else if (!strcmp(ky, "MIXOUT") && v >= 0 && v <= 2) gMixOut = v;
+		else if (!strcmp(ky, "TSQBARS") && (v == 1 || v == 2 || v == 4)) gTsqBars = (int)v;
+	}
+	fclose(f); return 1;
 }
 static void sessionNameWrite(int k, const char* name) {
 	char p[96], w[24]; snprintf(p, sizeof(p), "sdmc:/3ds/syrup/sessions/S%02d-name.txt", k); sessionWhen(w, sizeof(w));
@@ -13117,7 +13133,7 @@ static void sessionLoadApply(int n) {   // voice lock held: the copied files bec
 	playSet(NULL, 0, 0.8f); lastLoad(); seqLoad(); memset(gPatLock, 0, sizeof(gPatLock)); patLockSave(); gMyDrumLoaded = 0; myDrumLoad();   // (another session: its patterns, nothing locked)
 	char nm[24], wh[24], m[48];
 	if (gSessAt == 0) { gBPM = 156; say(n > 0 ? "EXAMPLE SESSION (LOAD AGAIN: YOUR NEWEST)" : "EXAMPLE SESSION: F MINOR, 156 BPM - PLAY IT"); return; }
-	sessionNameRead(gSessAt, nm, sizeof(nm), wh, sizeof(wh));
+	sessionNameRead(gSessAt, nm, sizeof(nm), wh, sizeof(wh)); sessionMetaRead(gSessAt);   // its tempo, key, swing...
 	if (nm[0]) snprintf(m, sizeof(m), "%d/%d %s  %s", gSessAt, n, nm, wh); else snprintf(m, sizeof(m), "SESSION %d OF %d (LOAD AGAIN: THE ONE BEFORE)", gSessAt, n);
 	say(m);
 }
