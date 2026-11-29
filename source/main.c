@@ -2907,6 +2907,7 @@ static int condTest(int c, int cyc, int* pre, int nei) {
 }
 static int gSeqPre = 0;
 static void plockApply(const Step* s);
+static unsigned gLvSkipClk = 0xFFFFFFFF; static int gLvSkipIdx = -1, gLvSkipN = 0; static u8 gLvSkipNt[4];   // LIVE REC: a note played just before a step is written to it, and already sounding: the step doesn't play it again this time round
 static void seqFireAt(int idx, unsigned clock, int early, float off0) {
 	Step* s = &gSeq[idx];
 	plockApply(s);   // PARAMETER LOCKS: this step's values on, the last step's off
@@ -2916,7 +2917,8 @@ static void seqFireAt(int idx, unsigned clock, int early, float off0) {
 	if (!skip && s->cond && s->n) { int L = gSeqLen < 1 ? 1 : gSeqLen; skip = !condTest(s->cond, (int)(clock / L), &gSeqPre, gSeqPre); }   // IF: the step's condition
 	if (!skip) {
 		int toEnd = (gSeqLen < 1 ? 1 : gSeqLen) - idx; if (toEnd < 1) toEnd = 1;   // a long note ends with the pattern: it used to ring on into the next bar
-		for (int i = 0; i < s->n && n < 8; i++) { if (noteOnCustomRow(s->note[i])) continue; lens[n] = noteLen(s, i); if (lens[n] > toEnd) lens[n] = toEnd; notes[n++] = snapScale(s->note[i] + gSeqTr + s->pitch); }
+		int lvSkip = clock == gLvSkipClk && idx == gLvSkipIdx;
+		for (int i = 0; i < s->n && n < 8; i++) { if (noteOnCustomRow(s->note[i])) continue; if (lvSkip) { int k = 0; while (k < gLvSkipN && gLvSkipNt[k] != s->note[i]) k++; if (k < gLvSkipN) continue; } lens[n] = noteLen(s, i); if (lens[n] > toEnd) lens[n] = toEnd; notes[n++] = snapScale(s->note[i] + gSeqTr + s->pitch); }
 		for (int r = 0; r < 8 && n < 8; r++) if (rowCustom(r) && rowCellOn(r, clock % rowLenOf(r))) { lens[n] = 1; notes[n++] = snapScale(gRowNote[r] + gSeqTr + s->pitch); }
 	}
 	if (gPartMute[0]) n = 0;   // the SYNTH part is muted
@@ -6519,6 +6521,7 @@ static int motionTouch(int x, int y, int press, int release) {
 	if (!gMotOn[l]) gMotOn[l] = 1;   // drawing a lane switches it on
 	gEdited = 1; return 1;
 }
+static int gLrIn = 0;   // L / R moving into a tab: 1 its first sub page, -1 its last
 static int gModView = 0, gModOn = 0, gLastTX = 0, gLastTY = 0;   // view: 0 matrix, 1 LFO 1+2, 2 draw LFO 3, 3 draw LFO 4, 4 motion
 // MATRIX view: the 8 mod slots as two columns, source on the left, destination on the right, a line between them.
 // Tap a box to pick from a list; drag along the line to set the amount (centre 0, right +100, left -100).
@@ -8399,13 +8402,14 @@ static void liveDown(const int* notes, int n, float vel) {   // a note played wh
 	gTapNote = notes[0] - gSeqTr;
 	gSeq[st].vel = (u8)(vel * 255 > 255 ? 255 : vel * 255); if (fresh || gRecQ >= 2) gSeq[st].nudge = (s8)nd;
 	gLvN = n < 4 ? n : 4; gLvStep = st; gLvT0 = (float)(gSeqClock + ah);
+	gLvSkipN = 0; if (ah > 0) { gLvSkipClk = gSeqClock + ah; gLvSkipIdx = st; for (int i = 0; i < gLvN; i++) gLvSkipNt[gLvSkipN++] = (u8)gLvNote[i]; }   // you hear it now, not again on the grid a moment later
 }
 // MIDI: notes come one at a time; keys struck together (same step, the first still held) build one chord
 static void liveAdd(const int* notes, int n, float vel) {
 	if (gLvN && gSeqPlaying) {
 		int nd, ah, st = recPos(&nd, &ah);
 		if (st == gLvStep) {
-			for (int i = 0; i < n && gLvN < 4; i++) { int nt = notes[i] - gSeqTr; stepSetNote(gLvStep, nt, 1); gLvNote[gLvN++] = nt; }
+			for (int i = 0; i < n && gLvN < 4; i++) { int nt = notes[i] - gSeqTr; stepSetNote(gLvStep, nt, 1); gLvNote[gLvN++] = nt; if (ah > 0 && gLvSkipIdx == st && gLvSkipN < 4) gLvSkipNt[gLvSkipN++] = (u8)nt; }
 			return;
 		}
 	}
@@ -11025,7 +11029,7 @@ static void drawDrumGrid(void) {
 }
 static void drumCellSet(int r, int i, int on);
 // HOLD a step: its editor (VELOCITY, RATCHET, CONDITION). HOLD a drum's name: its SOUND (and the row's RATE / LENGTH).
-static int gDgEdR = 0, gDgEdI = 0, gDgDrag = -1, gDvPlay = 0;
+static int gDgEdR = 0, gDgEdI = 0, gDgDrag = -1, gDvPlay = 0; static u64 gDvPadT = 0;
 static const char* DV_NAMES[8] = {"TUNE", "PENV", "PDEC", "DCAY", "TONE", "DRIV", "LVL", "PAN"};
 static const int DV_MIN[8] = {-24, -24, 1, 10, 0, 0, 0, 0}, DV_MAX[8] = {24, 24, 200, 200, 200, 100, 150, 200};
 #define DV_RH 14
@@ -11094,6 +11098,7 @@ static void drawDgEd(void) {
 		text(6, y + 4, "RATE", 1, RGB3(TH->txt)); rectP(50, y, 98, 16, TH->tab); text(92 - (int)strlen(DRATE_NAMES[gDrRate[r]]) * 4, y + 4, DRATE_NAMES[gDrRate[r]], 1, RGB3(TH->val)); downTri(136, y + 6, TH->tabTxt);
 		snprintf(t, sizeof(t), "%d", gDrLen[r]);
 		text(166, y + 4, "LEN", 1, RGB3(TH->txt)); rectP(198, y, 90, 16, TH->tab); text(236 - (int)strlen(t) * 4, y + 4, t, 1, RGB3(TH->val)); downTri(276, y + 6, TH->tabTxt);
+		{ rectP(292, y, 26, 36, TH->warn); text(293, y + 14, "HIT", 1, RGB3(TH->ink)); }   // the pad: hear this drum as it's set
 	}
 }
 static void drumRowToMine(int r); static void drumNudge(int r, int d); static void lsOpenDrum(int kind);
@@ -11130,6 +11135,7 @@ static int dgEdTouch(int x, int y, int press) {   // 1 = redraw
 		static u64 armT = 0; static int armR = -1; u64 t = osGetTime();
 		if (armR != r || t - armT > 2000 || t - armT < 200) { armR = r; armT = t; say("RESET THIS DRUM'S SOUND? TAP RESET AGAIN"); return 1; }
 		armR = -1; gDV[r] = DV_DEF; gDrumWant = gKit + 100; gDvPlay = r + 1; gDrumSaveDue = 1; say("DRUM SOUND RESET"); return 1; }
+	{ int yp = DE_Y + 22 + 8 * DV_RH + 2; if (press && x >= 290 && y >= yp - 2 && y < yp + 38) { gDvPlay = r + 1; gDvPadT = osGetTime(); return 1; } }   // HIT: play it
 	if (press && y >= DSV_T - 14 && y < DSV_B + 12 && x >= 4 && x < 4 + 8 * 39) gDgDrag = (x - 4) / 39;
 	if (gDgDrag >= 0 && gDgDrag < 8) { int v = DV_MIN[gDgDrag] + (int)lroundf(vfaderT(y, DSV_T, DSV_B) * (DV_MAX[gDgDrag] - DV_MIN[gDgDrag])); dvSet(&gDV[r], gDgDrag, v); gDrumSaveDue = 1; return 1; }
 	int y2 = DE_Y + 22 + 8 * DV_RH + 2;
@@ -13297,6 +13303,16 @@ int main(void) {
 		}
 		if (gN3 > 0 && (kDown & KEY_ZL)) { liveRecToggle(); topDirty = botDirty = 1; }   // ZL: live REC (with the count-in)
 		static int tabWant = -1;   // DEVICE, web: a tap on the top's tabs (0 PATCH, 1-8 OSC..MIX, 9 VIS, 10 HW)
+		if ((kDown & (KEY_L | KEY_R)) && tabWant < 0 && !gPads && !gMixOn) {   // L / R step through a tab's sub pages first (OSC A > B > SUB, FILTER > ENV 1 > 2 > 3+4, MATRIX > LFOS > MOTION, ROLL > DRUMS), then on to the next tab
+			int d = (kDown & KEY_R) ? 1 : -1, done = 0; const char* nm = NULL;
+			static const char* FS[4] = {"FILTER", "ENV 1", "ENV 2", "ENV 3+4"}, * MV[5] = {"MATRIX", "LFO 1+2", "LFO 3", "LFO 4", "MOTION"};
+			if (page >= 1 && page <= 3 && page + d >= 1 && page + d <= 3) { page += d; nm = PAGE_NAMES[page]; done = 1; }
+			else if (page == 4 && gPnlSub[1] + d >= 0 && gPnlSub[1] + d <= 3) { gPnlSub[1] += d; nm = FS[gPnlSub[1]]; done = 1; }
+			else if (page == 5 && gModView + d >= 0 && gModView + d <= 4) { gModView += d; gMxDrag = -1; gMxPick = -1; gLfPick = -1; nm = MV[gModView]; done = 1; }
+			else if ((page == 7 && d > 0) || (page == 11 && d < 0)) { page = page == 7 ? 11 : 7; nm = page == 7 ? "PIANO ROLL" : "DRUMS"; done = 1; }
+			if (done) { say(nm); kDown &= ~(KEY_L | KEY_R); topDirty = botDirty = 1; }
+			else gLrIn = d;   // into the next tab: going left lands on its last sub page
+		}
 		if ((kDown & (KEY_L | KEY_R)) || tabWant >= 0) {   // shoulders: the bottom screen's tabs, left / right (OSC FILT MOD VOICE FX SEQ PADS); octaves are the OCT buttons
 			int d = (kDown & KEY_R) ? 1 : -1, cur = gMixOn ? 7 : gPads ? 6 : chipOfPage(page), b = cur < 0 ? (d > 0 ? 0 : NCHIP - 1) : (cur + d + NCHIP) % NCHIP;
 			if (!gCtl) {   // DEVICE: L / R step through every part of the device, in the order the top's tabs show them: PATCH, OSC ... MIX, VIS, HW
@@ -13312,10 +13328,11 @@ int main(void) {
 				gPads = 0;
 				static const int PG[6] = {1, 4, 5, 6, 10, 7}; page = PG[b];
 				if (b == 2) { gMxDrag = -1; gMxPick = -1; gLfPick = -1; }
+				if (gLrIn) { int last = gLrIn < 0; if (b == 0) page = last ? 3 : 1; if (b == 1) gPnlSub[1] = last ? 3 : 0; if (b == 2) gModView = last ? 4 : 0; if (b == 5) page = last ? 11 : 7; }
 			}
 			static const char* TN[NCHIP] = {"OSC", "FILTER", "MOD", "VOICE", "FX", "SEQ", "PADS", "MIX"}; say(TN[b]);
 			topDirty = botDirty = 1;
-			lrDone:;
+			lrDone:; gLrIn = 0;
 		}
 		if (startAct == 0) { browseSave(); if (gSaveArm >= 0) browseSave(); }   // one press from the menu: no "A again"
 		if (startAct == 1) page = 0;
