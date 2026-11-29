@@ -5472,7 +5472,7 @@ static void drawStepEd(void);
 #define VEL_Y (ROLL_TOP + ROLL_ROWS * ROLL_RH + 3)   // the velocity lane under the roll: a bar per step, drag to set
 #define VEL_H (238 - VEL_Y - 13 - 12)   // (under it: the PAGE strip, then the PARTS strip)
 #define PG_Y (VEL_Y + VEL_H + 2)
-#define ROLL_ROWS 12   // one octave on screen, taller rows (the keys drag to scroll; L / R jump an octave)
+#define ROLL_ROWS 14   // an octave and a bit on screen (the keys drag to scroll); the velocity lane that sat under it is gone
 #define ROLL_VIEW 16   // steps on screen: one page
 #define ROLL_CW ((320 - ROLL_KW) / (float)ROLL_VIEW)
 static int gRollLow = 45;   // lowest pitch on screen
@@ -5576,7 +5576,7 @@ static void ddDraw(void) {
 }
 static void ddTouch(int x, int y) {   // a fresh press while it's open
 	int cols, rows, rh, cw; ddGeom(&cols, &rows, &rh, &cw);
-	int n = gDd.n; gDd.n = 0;
+	int n = gDd.n; gDd.n = 0; if (n <= 0) return;
 	if (y < 20) return;
 	int c = (x - 2) / cw, r = (y - 20) / rh, i = c * rows + r;
 	if (c < 0 || c >= cols || r < 0 || r >= rows || i >= n) return;
@@ -5634,7 +5634,7 @@ static void laneSet(Step* sp, int lane, int v) {   // v 0..255
 }
 static void drawGrid(void) {
 	rectP(0, XY_Y, 320, 240 - XY_Y, TH->bg);
-	char pb[8]; snprintf(pb, sizeof(pb), "PAT%c", 'A' + gPatCur);
+	char pb[8]; snprintf(pb, sizeof(pb), "SONG");   // the patterns + song view (LOOP / SONG, the chain)
 	char rb[8]; if (gPreFor == 3) snprintf(rb, sizeof(rb), "WAIT"); else if (gPreFor == 2) snprintf(rb, sizeof(rb), "IN %d", (int)(gPreBeats - gPreDone) + 1); else snprintf(rb, sizeof(rb), "REC");
 	int nd = nudgeArmed();
 	const char* B[GRID_BTNS] = {gSeqMode == 1 ? "STOP" : "PLAY", pb, nd ? "<NDG" : "<LEN", nd ? "NDG>" : "LEN>", gPatView == 3 ? "NOTE" : "DRUM", "TAPE", "RIFF", rb};   // (octaves: L / R, or drag the keys)
@@ -5682,7 +5682,8 @@ static void drawGrid(void) {
 			int a0 = st < RP0 ? RP0 : st, e0 = e > RP0 + ROLL_VIEW ? RP0 + ROLL_VIEW : e; if (a0 >= e0) continue;   // this page's part of it
 			int x = rollX(a0) + 1, w = rollX(e0) - x - 1, y = rollY(nt) + 1;
 			int play = gSeqPlaying && gSeqPos >= st && gSeqPos < e;
-			rectP(x, y, w, ROLL_RH - 3, play ? TH->keyOn : st < gSeqLen ? TH->val : TH->dim);   // the note, solid
+			{ const u8* nc = play ? TH->keyOn : st < gSeqLen ? TH->val : TH->dim; float vv = 0.3f + 0.7f * (p->vel ? p->vel : 190) / 255.0f;   // the note, solid: as bright as it's hard
+			  rect(x, y, w, ROLL_RH - 3, (u8)(TH->bg[0] + (nc[0] - TH->bg[0]) * vv), (u8)(TH->bg[1] + (nc[1] - TH->bg[1]) * vv), (u8)(TH->bg[2] + (nc[2] - TH->bg[2]) * vv)); }
 			{ int vw = (w - 4) * p->vel / 255; if (vw < 1) vw = 1; rectP(x + 2, y + ROLL_RH - 6, w - 4, 2, TH->grid); rectP(x + 2, y + ROLL_RH - 6, vw, 2, TH->bg); }   // VELOCITY: a bar along the bottom of the note, as long as it's hard
 			if (a0 == st) rectP(x, y, 2, ROLL_RH - 3, TH->txt);   // the note's start (on this page)
 			if (p->fl & 1) rectP(x + 3, y + 2, 3, ROLL_RH - 7, TH->bg);   // accent
@@ -5708,24 +5709,7 @@ static void drawGrid(void) {
 	}
 	if (above) { int x = 312; rectP(x, ROLL_TOP + 1, 5, 2, TH->warn); rectP(x + 1, ROLL_TOP, 3, 1, TH->warn); }   // more notes up there
 	if (below) { int x = 312, y = ROLL_TOP + ROLL_ROWS * ROLL_RH - 4; rectP(x, y, 5, 2, TH->warn); rectP(x + 1, y + 2, 3, 1, TH->warn); }
-	if (PRB) drawPartLane(); else {   // THE LANE under the notes: VEL / GATE / PROB as bars (drag up / down, or across), ACCENT / SLIDE as switches.
-		// Tap its name to step through them.
-		rectP(0, VEL_Y - 2, 320, 240 - VEL_Y + 2, TH->bg);
-		rectP(0, VEL_Y, ROLL_KW - 1, VEL_H, TH->tab); text(ROLL_KW / 2 - (int)strlen(LANE_NAMES[gLane]) * 4, VEL_Y + VEL_H / 2 - 4, LANE_NAMES[gLane], 1, RGB3(TH->tabTxt));
-		for (int st = RP0; st < RP0 + ROLL_VIEW; st++) {
-			const Step* sp = &gSeq[st]; int x = rollX(st) + 1, w = (int)ROLL_CW - 2, has = sp->n > 0, at = gSeqPlaying && gSeqPos == st;
-			rectP(x, VEL_Y, w, VEL_H, st < gSeqLen ? TH->pad : TH->bg);
-			if (!has) continue;
-			if (gLane >= 3) {   // switches
-				int on = gLane == 3 ? (sp->fl & 1) : (sp->fl & 2) != 0;
-				if (on) rectP(x + 2, VEL_Y + 6, w - 4, VEL_H - 12, at ? TH->keyOn : TH->val); else outlineP(x + 2, VEL_Y + 6, w - 4, VEL_H - 12, TH->grid);
-			} else {
-				int v = laneGet(sp, gLane), h = (VEL_H - 2) * v / 255;
-				if (gLane == 1 && !sp->gate) outlineP(x, VEL_Y + VEL_H - h, w, h, TH->grid);   // GATE unset: the pattern's SEQ GATE, hollow
-				else rectP(x, VEL_Y + VEL_H - h, w, h, at ? TH->keyOn : TH->val);
-			}
-		}
-	}
+	if (PRB) drawPartLane(); else rectP(0, VEL_Y - 2, 320, PG_Y - VEL_Y + 2, TH->bg);   // (no lane any more: velocity is on the notes; the NOTE EDITOR has the rest)
 	if (!PRB) drawPageStrip();   // CHORD / BASS: the BAR lane picks the bar
 	if (partStripShown()) drawPartStrip();
 }
@@ -5954,8 +5938,8 @@ static void drawStepEdTop(void) {
 static void stepEdTopMaybe(void) { if (gStepEd >= 0 && gPatView != 3) drawStepEdTop(); }
 static void drawSeStrip(void) {   // the bottom's velocity lane while the editor's up
 	static const char* B[6] = {"<ST", "ST>", "RND", "COPY", "PASTE", "DONE"};
-	rectP(0, VEL_Y - 2, 320, VEL_H + 3, TH->bg);
-	for (int i = 0; i < 6; i++) { int x = 2 + i * 53, on = i == 5, dim = i == 4 && !gClipOk; rectP(x, VEL_Y, 50, VEL_H, on ? TH->keyOn : TH->tab); const u8* c = on ? TH->ink : dim ? TH->grid : TH->tabTxt; text(x + 25 - (int)strlen(B[i]) * 4, VEL_Y + VEL_H / 2 - 4, B[i], 1, c[0], c[1], c[2]); }
+	int SH = PG_Y + 11 - VEL_Y; rectP(0, VEL_Y - 2, 320, SH + 2, TH->bg);   // (over the PAGE strip: the lane it used to sit in is gone)
+	for (int i = 0; i < 6; i++) { int x = 2 + i * 53, on = i == 5, dim = i == 4 && !gClipOk; rectP(x, VEL_Y, 50, SH, on ? TH->keyOn : TH->tab); const u8* c = on ? TH->ink : dim ? TH->grid : TH->tabTxt; text(x + 25 - (int)strlen(B[i]) * 4, VEL_Y + SH / 2 - 4, B[i], 1, c[0], c[1], c[2]); }
 }
 static int stepEdTouch(int x, int y, int press, int release);
 static int seStripTouch(int x) {
@@ -6078,7 +6062,7 @@ static int gGtMove = 0, gMvSt = -1, gMvNt = 0, gMvLen = 1, gMvSt0 = 0, gMvNt0 = 
 static int gGtErase = 0, gRollKeyOn = 0;   // gRollKeyOn: a key of the roll is held (its chord sounding)
 static int gridTouch(int x, int y, int press, int release) {   // 1 = redraw
 	if (partStripShown() && ((press && y >= PART_Y) || gPtHold)) return partTouch(x, y, press, release, 7);   // the PARTS strip
-	if (gStepEd >= 0 && gPatView != 3 && y >= VEL_Y - 2 && y < VEL_Y + VEL_H + 1) { if (press) seStripTouch(x); return 1; }   // the NOTE EDITOR's strip (the editor is on the top screen)
+	if (gStepEd >= 0 && gPatView != 3 && y >= VEL_Y - 2 && y < PG_Y + 11) { if (press) seStripTouch(x); return 1; }   // the NOTE EDITOR's strip (the editor is on the top screen)
 	if (press && y < XY_Y + 15) { gridButtons(x); return 1; }
 	if (gPatView == 3) { gDgShift = 16; int r = release ? drumGridRelease() : drumGridTouch(x, y, press); gDgShift = 0; return r; }
 	if (gPatView == 2) return tapeTouch(x, y, press, release);
@@ -6090,8 +6074,7 @@ static int gridTouch(int x, int y, int press, int release) {   // 1 = redraw
 	if (PRB && y >= VEL_Y - 2) return 0;
 	if (gSeqPart == 1) return chordGridTouch(x, y, press, release);
 	if (PRB && x >= ROLL_KW) return partRollTouch(x, y, press);
-	if (press && y >= VEL_Y - 2 && x < ROLL_KW) { ddOpen("LANE", &gLane, 5, LANE_NAMES, NULL); return 1; }   // the lane's name: every lane
-	if (y >= VEL_Y - 2 && x >= ROLL_KW && !gGtKeys && (press || gGtSt == -2)) {   // the lane
+	if (y >= VEL_Y - 2 && y < PG_Y && 0) {   // the lane
 		static int paint = -1;
 		int st = RP0 + (int)((x - ROLL_KW) / ROLL_CW); if (st < RP0 || st >= RP0 + ROLL_VIEW) return 0;
 		if (press) { undoMark(); gGtSt = -2; paint = -1; }
@@ -12037,11 +12020,11 @@ static void drawPartLane(void) {   // CHORD / BASS: under the roll, the four bar
 	for (int b = 0; b < 4; b++) {
 		int x = ROLL_KW + b * w, on = b == (gRollPg & 3), at = gSeqPlaying && ((int)(transportPos16() / 16) & 3) == b;
 		if (on) rect(x + 1, VEL_Y, w - 2, LH, c[0] / 3, c[1] / 3, c[2] / 3); outline(x + 1, VEL_Y, w - 2, LH, at ? 255 : c[0] / 2, at ? 255 : c[1] / 2, at ? 255 : c[2] / 2);
-		char top[8]; snprintf(top, sizeof(top), "%d", b + 1); text(x + 5, VEL_Y + 4, top, 1, c[0], c[1], c[2]);
+		char top[8]; snprintf(top, sizeof(top), "%d", b + 1); text(x + 4, VEL_Y + LH / 2 - 4, top, 1, c[0], c[1], c[2]);   // one line: the bar, then its chords
 		char ln[24] = ""; int o = 0, last = -2;   // the chords that start in the bar
 		for (int st = b * 16; st < b * 16 + 16; st++) { int a, d = partDegAt(st); int start = gProg == PROG_CUSTOM ? (d >= 0 ? (ctAt(st, &a), a) : -1) : b * 16; if (d < 0 || start == last || (start < b * 16 && st != b * 16)) continue; last = start;
 			char nm[12]; ctName(d, partQAt(st), nm, sizeof(nm), NULL); o += snprintf(ln + o, sizeof(ln) - o, "%s%s", o ? " " : "", nm); if (o >= 9) break; }
-		ln[9] = 0; text(x + 5, VEL_Y + 18, *ln ? ln : "-", 1, RGB3(TH->txt));
+		{ int mx = (w - 18) / 8; if (mx < 1) mx = 1; if (mx > 9) mx = 9; ln[mx] = 0; } text(x + 15, VEL_Y + LH / 2 - 4, *ln ? ln : "-", 1, RGB3(TH->txt));
 	}
 }
 static int partRollTouch(int x, int y, int press) {   // BASS part: a tap in the roll writes a chord tone
