@@ -95,11 +95,13 @@ static void SCRIPT(int fr) {
 	  if (fr == 272) { shotBot("shots/fx_chain_sel.ppm"); shotTop("shots/fx_chain_top.ppm"); if (gPnlSub[2] != 3 || gRevType != (rv + 1) % NREVT) fail("FX: SPACE's sliders, the reverb type stepped (sub %d, rev %d -> %d)", gPnlSub[2], rv, gRevType); } }
 	// chips: OSC, OSC again = OSC B, again = SUB+NOISE; R from there goes on to FILT+ENV (L / R skip the side pages)
 	{ static int pg[3]; int xo = 0 * 320 / 8 + 20;
-	  if (fr == 276 || fr == 279 || fr == 282) { TOUCH = 1; TX = xo; TY = 8; }
-	  if (fr == 278) pg[0] = gCurPage; if (fr == 281) pg[1] = gCurPage; if (fr == 284) pg[2] = gCurPage;
-	  if (fr == 285) { HD = KEY_X; if (pg[0] != 1 || pg[1] != 2 || pg[2] != 3) fail("OSC chip should step OSC A / OSC B / SUB (%d %d %d)", pg[0], pg[1], pg[2]); }
-	  if (fr == 288 && gCurPage != 4) fail("X from SUB+NOISE should go to FILT+ENV (%d)", gCurPage);
-	  if (fr == 289) HD = KEY_X; if (fr == 292 && gCurPage != 5) fail("X from FILT+ENV should go to LFO+MOD (%d)", gCurPage); }
+	  if (fr == 276 || fr == 279 || fr == 285) { TOUCH = 1; TX = xo; TY = 8; }   // OSC; again: its list
+	  if (fr == 282) { TOUCH = 1; TX = 100; TY = 20 + 18 + 5; }   // OSC B
+	  if (fr == 288) { TOUCH = 1; TX = 100; TY = 20 + 2 * 18 + 5; }   // SUB + NOISE
+	  if (fr == 278) pg[0] = gCurPage; if (fr == 281 && gDd.n != 3) fail("OSC again should open its list (%d)", gDd.n); if (fr == 284) pg[1] = gCurPage; if (fr == 290) pg[2] = gCurPage;
+	  if (fr == 291) { HD = KEY_X; if (pg[0] != 1 || pg[1] != 2 || pg[2] != 3) fail("OSC chip should step OSC A / OSC B / SUB (%d %d %d)", pg[0], pg[1], pg[2]); }
+	  if (fr == 294 && gCurPage != 4) fail("X from SUB+NOISE should go to FILT+ENV (%d)", gCurPage);
+	  if (fr == 295) HD = KEY_X; if (fr == 298 && gCurPage != 5) fail("X from FILT+ENV should go to LFO+MOD (%d)", gCurPage); }
 	if (fr == 197) {   // the browser: a GROOVE patch's beat and a DRUMS kit stop when you move on, also into USER
 		gStyle = 14; gPreset = 0; presetLoad(14, 0); gEdited = 0; gGuard = 0;
 		if (gVoiceMode < 3) fail("browser: a DRUMS kit should play the kit");

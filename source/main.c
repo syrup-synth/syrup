@@ -7484,6 +7484,28 @@ static const u8* pnlAcc(int sec) {   // the section's colour: SYRUP themes have 
 	static const u8 L[3][3] = {{30, 140, 230}, {230, 120, 30}, {150, 80, 220}};
 	if (gTheme == TH_SYRUP) return PNL_ACC[sec < 0 ? 0 : sec]; if (gTheme == TH_SYRUP + 1) return L[sec < 0 ? 0 : sec]; return TH->keyOn;
 }
+// the bottom's tabs: OSC / FILT / MOD / FX / SEQ open the list of their pages
+static void ddTabPick(int i);
+static int gTabMenuB = -1, gTabPick = 0;
+static void tabMenu(int b, int page) {
+	static const char* OSCN[3] = {"OSC A", "OSC B", "SUB + NOISE"}, * FILN[4] = {"FILTER", "ENV 1", "ENV 2", "ENV 3+4"}, * MODN[5] = {"MATRIX", "LFO 1+2", "LFO 3", "LFO 4", "MOTION"},
+		* SEQN[4] = {"PIANO ROLL", "DRUMS", "SONG + PATTERNS", "TAPE"}; static const char* FXN[5];
+	gTabMenuB = b;
+	if (b == 0) { gTabPick = page >= 1 && page <= 3 ? page - 1 : -1; ddOpen("OSC", &gTabPick, 3, OSCN, ddTabPick); }
+	if (b == 1) { gTabPick = page == 4 ? gPnlSub[1] & 3 : -1; ddOpen("FILTER + ENVELOPES", &gTabPick, 4, FILN, ddTabPick); }
+	if (b == 2) { gTabPick = page == 5 ? gModView : -1; ddOpen("MOD", &gTabPick, 5, MODN, ddTabPick); }
+	if (b == 4) { for (int i = 0; i < 5; i++) FXN[i] = PNL_FX[i].tab; gTabPick = page == 10 ? gPnlSub[2] % 5 : -1; ddOpen("FX", &gTabPick, 5, FXN, ddTabPick); }
+	if (b == 5) { gTabPick = page != 7 && page != 11 ? -1 : page == 11 || gPatView == 3 ? 1 : gPatView == 1 ? 2 : gPatView == 2 ? 3 : 0; ddOpen("SEQUENCER", &gTabPick, 4, SEQN, ddTabPick); }
+	gDdHold = 1;
+}
+static void ddTabPick(int i) {
+	int b = gTabMenuB;
+	if (b == 0) gPageWant = i + 1;
+	if (b == 1) { gPnlSub[1] = i; gPageWant = 4; }
+	if (b == 2) { gModView = i; gMxDrag = -1; gMxPick = -1; gLfPick = -1; gPageWant = 5; }
+	if (b == 4) { gPnlSub[2] = i; gPageWant = 10; }
+	if (b == 5) { gStepEd = -1; gDgEd = 0; gPatView = i == 0 ? 0 : i == 1 ? 3 : i == 2 ? 1 : 2; gPageWant = 7; }
+}
 static int pnlSec(void) { int p = gCurPage; return p >= 1 && p <= 3 ? 0 : p == 4 ? 1 : p == 10 ? 2 : -1; }
 static const PnlSub* pnlCur(int* n) {
 	int s = pnlSec();
@@ -13782,12 +13804,10 @@ int main(void) {
 					else if (b == 6) { gMixOn = 0; gPads = !gPads; gPadSel = -1; if (gPads && page == 7) page = 1; /* the piano roll owns the whole screen: leave it for the pads */ if (!latch) playSet(NULL, 0, 0.8f); if (gPads) say("PADS: HOLD ONE + CIRCLE PAD = FLAVOR (UP 7TH, RIGHT SUS4, DOWN MINOR)"); }
 					else {
 						gPads = 0; gMixOn = 0;
-						if (b == 0) page = again ? (page % 3) + 1 : 1;   // OSC A -> OSC B -> SUB+NOISE (the sub-tabs say which)
-						if (b == 1) { if (again) gPnlSub[1] = (gPnlSub[1] + 1) % 4; page = 4; }   // FILTER -> ENV 1 -> ENV 2 -> ENV 3+4
-						if (b == 2) { if (again) gModView = (gModView + 1) % 5; page = 5; gMxDrag = -1; gMxPick = -1; gLfPick = -1; }
 						if (b == 3) page = 6;
-						if (b == 4) page = 10;
-						if (b == 5) { page = 7; if (!again) say("PIANO ROLL: TAP A NOTE IN, DRAG FOR LENGTH, HOLD TO EDIT THE STEP"); }
+						else if (again) tabMenu(b, page);   // OSC / FILT / MOD / FX / SEQ, tapped again: the list of what's inside (the page follows the pick)
+						else { static const int PG[6] = {1, 4, 5, 6, 10, 7}; if (b != 0 || page < 1 || page > 3) page = PG[b]; if (b == 2) { gMxDrag = -1; gMxPick = -1; gLfPick = -1; }
+							if (b == 5) say("SEQ: TAP AGAIN FOR ROLL / DRUMS / SONG / TAPE"); }
 					}
 					topDirty = botDirty = 1;
 				}
