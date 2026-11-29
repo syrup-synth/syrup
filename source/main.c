@@ -3987,7 +3987,7 @@ static void patchApplyRaw(const SPatch* p) {
 	}
 	if (p->ofType % NOFT != gOfType) { gOfType = p->ofType % NOFT; ofReset(); } gOfCut = p->ofCut; gOfRes = p->ofRes; gOfDrive = p->ofDrive; gOfEnv = p->ofEnv;
 	for (int k = 0; k < 2; k++) { for (int i = 0; i < 64; i++) gDl[k][i] = p->dl[k][i] / 127.0f; gDlRate[k] = p->dlRate[k]; gDlSync[k] = p->dlSync[k] % NSYNC; }
-	memcpy(gMot, p->mot, sizeof(gMot)); for (int l = 0; l < 4; l++) { gMotTgt[l] = p->motTgt[l] % 16; gMotOn[l] = p->motOn[l] & 1; } gMotBars = p->motBars & 3; gMotRec = -1; gMotPh = 0;
+	memcpy(gMot, p->mot, sizeof(gMot)); for (int l = 0; l < 4; l++) { gMotTgt[l] = p->motTgt[l] % 29; gMotOn[l] = p->motOn[l] & 1; } gMotBars = p->motBars & 3; gMotRec = -1; gMotPh = 0;
 	gVoiceMode = (p->voiceMode >= 0 && p->voiceMode < 10) ? p->voiceMode : 0; gChord = p->chord >= 0 && p->chord < NCHORD ? p->chord : 0; gFx = p->fx; gEchoT = p->echoT; gDrive = p->drive; gBendRange = p->bendRange;
 	gGlide = p->glide; gChorus = p->chorus; gRevSize = p->revSize; gRevDamp = p->revDamp; gFxMix = p->fxMix; gDriveAmt = p->driveAmt; gMaster = p->master;
 	gGatePat = p->gatePat >= 0 && p->gatePat < NGATE ? p->gatePat : 0; gGateRate = p->gateRate >= 0 && p->gateRate < 3 ? p->gateRate : 0; gGateDepth = p->gateDepth;
@@ -4956,7 +4956,7 @@ static const char* paramHelp(const char* n) {
 		{"PUMP RATE", "HOW OFTEN IT PUMPS; KICK = SIDECHAIN FROM THE DRUMS"}, {"LOFI BITS", "BIT CRUSH THE WHOLE SOUND"}, {"LOFI RATE", "SAMPLE RATE REDUCTION"},
 		{"DRUMS", "DRUM PART ON / OFF: IT PLAYS WITH PLAY"}, {"KIT", "DRUM SOUNDS"}, {"ACCENT", "HOW MUCH LOUDER ACC STEPS HIT"}, {"KICK", "KICK PATTERN"}, {"SNARE", "SNARE PATTERN"}, {"HAT", "HI-HAT PATTERN"},
 		{"DRUM LEVEL", "DRUM VOLUME"}, {"KICK TUNE", "KICK PITCH, LIVE, IN SEMITONES"}, {"SNARE TUNE", "SNARE, CLAP, RIM PITCH"}, {"HAT TUNE", "HATS + CRASH PITCH"}, {"KICK CHANCE", "HOW OFTEN EACH KICK PLAYS"}, {"SNARE CHANCE", "HOW OFTEN EACH SNARE PLAYS"}, {"HAT CHANCE", "HOW OFTEN EACH HAT PLAYS: LOWER = LOOSER"}, {"MUTE", "SILENCE ROWS, KEEP THE PATTERN"}, {"DRUM POLY", "REPEATED HITS RING OVER EACH OTHER"}, {"MUTATE", "HOW MUCH THE MUT BUTTON CHANGES THE BEAT"}, {"GET WAVETABLES", "PRESS > TO DOWNLOAD THE SYRUP PACK (WI-FI)"}, {"UPDATE SYRUP", "PRESS > TO INSTALL THE NEWEST BUILD (WI-FI)"}, {"NET > TABLE", "PRESS >: RANDOM WEB PAGE BYTES -> WAVETABLE"}, {"GRAINS", "LOOP: PLAY THE SOURCE  KEYS: GRAIN OSCILLATOR"}, {"GRAIN SOURCE", "LOOP RECORDING, OSC A TABLE OR LAST SECOND OF MIC"}, {"CAM WAVE", "LIVE CAMERA TABLE, OR RECORD AN 8 S VIDEO TABLE"}, {"WT SCAN", "SWEEPS OSC A WT POS (1X = TABLE IN 8 S)"}, {"WI-FI MIDI", "PHONE REMOTE, NETWORK MIDI 5004, FM-1 LINK 5008"}, {"NET BUFFER", "FM-1 LINK TIMING: HIGHER = STEADIER, LOWER = SOONER"}, {"SYNTH CH IN", "MIDI CHANNEL THE KEYS PLAY FROM (ALL = ANY FREE ONE)"}, {"SYNTH CH OUT", "KEYS, SEQUENCER, ARP NOTES SENT ON THIS CHANNEL"}, {"CHORD CH IN", "MIDI CHANNEL THAT PLAYS THE CHORD PART"}, {"CHORD CH OUT", "THE CHORD PART'S NOTES SENT ON THIS CHANNEL"}, {"BASS CH IN", "MIDI CHANNEL THAT PLAYS THE BASS PART"}, {"BASS CH OUT", "BASS LINE NOTES SENT ON THIS CHANNEL"}, {"DRUMS CH IN", "GENERAL MIDI DRUM NOTES (36 KICK, 38 SNARE...)"}, {"DRUMS CH OUT", "EVERY DRUM HIT SENT AS A GM NOTE"}, {"CONTROLS", "DEVICE: DPAD=LIST X PLAY Y REC A CHORD B LATCH"}, {"SAFE MODE", "ON: AFTER A CRASH, THE NEXT START RUNS PLAIN"}, {"BEAT LIGHT", "SCREENS FLASH ON ARP / SEQ STEPS"}, {"TAPE ALIGN", "MS: + PULLS NEW TAKES EARLIER, - LATER"}, {"CLICK", "METRONOME: COUNT-IN / RECORDING / ALWAYS (NEVER ON TAPE)"}, {"CLICK LEVEL", "METRONOME VOLUME"}, {"SEQ RATE", "A STEP IS A 16TH, A 32ND OR AN 8TH"}, {"REC QUANT", "16TH, 8TH, 32ND, OR OFF (KEEPS YOUR TIMING)"}, {"FX ON CORE 2", "MASTER EFFECTS ON THE SECOND CPU CORE (+5 MS)"}, {"LAYERS", "SOFT: A NOTE'S UNISON ON ONE CHANNEL (MANY MORE NOTES)"}, {"DSP GRIT", "DSP INTERPOLATION: LINEAR = DULLER, RAW = ALIASED CRUNCH"}, {"FILTER SCREAM", "LOW PASS RINGS BY ITSELF (NEEDS MASTER FX ON)"}, {"MIX OVERDRIVE", "DSP CHANNELS PAST FULL, CLIPPED AT 16 BITS"}, {"ECHO PITCH", "CHIP ECHO REPLAYED FASTER / SLOWER: REPEATS SHIFT"}, {"EUCLID STEPS", "LENGTH OF EUCLID ROWS: UNDER 16 = POLYRHYTHM"}, {"KICK HITS", "HITS SPREAD EVENLY - SETS KICK TO EUCLID"}, {"KICK ROTATE", "SHIFTS THE KICK EUCLID PATTERN"}, {"SNARE HITS", "HITS SPREAD EVENLY - SETS SNARE TO EUCLID"}, {"SNARE ROTATE", "SHIFTS THE SNARE EUCLID PATTERN"}, {"HAT HITS", "HITS SPREAD EVENLY - SETS HAT TO EUCLID"}, {"HAT ROTATE", "SHIFTS THE HAT EUCLID PATTERN"},
-		{"TRAILS", "VISUALIZER LEAVES TRAILS"}, {"PARTICLES", "SPARKS ON NOTES AND BEATS"}, {"SCANLINES", "CRT SCANLINES ON THE TOP SCREEN"},
+		{"TRAILS", "VISUALIZER LEAVES TRAILS"}, {"PARTICLES", "VISUALIZER: SPARKS ON NOTES AND BEATS"}, {"SCANLINES", "CRT SCANLINES ON THE TOP SCREEN"},
 	};
 	for (unsigned i = 0; i < sizeof(H) / sizeof(H[0]); i++) if (!strcmp(H[i][0], n)) return H[i][1];
 	return "";
@@ -6506,8 +6506,9 @@ static void padsTick(float dt) {   // strummed notes ring for a moment, then let
 // ---- MOTION: four lanes of movement, drawn with the stylus or recorded from the circle pad, looping over 1-8 bars
 // in time with BPM. A lane that's ON sets its setting directly as it plays, like a knob being turned for you.
 #define NMOT 4
-#define NMTGT 16
-static const char* MTGT_NAMES[NMTGT] = {"A WT POS", "B WT POS", "CUTOFF", "RES", "OUT CUT", "OUT RES", "A WARP", "B WARP", "FX COLOR", "DLY MIX", "REV MIX", "GRAIN SCAN", "MACRO 1", "MACRO 2", "MACRO 3", "MACRO 4"};
+#define NMTGT 29
+static const char* MTGT_NAMES[NMTGT] = {"A WT POS", "B WT POS", "CUTOFF", "RES", "OUT CUT", "OUT RES", "A WARP", "B WARP", "FX COLOR", "DLY MIX", "REV MIX", "GRAIN SCAN", "MACRO 1", "MACRO 2", "MACRO 3", "MACRO 4",
+	"FX MIX", "CHORUS", "OTT", "PUMP", "REV SIZE", "REV DAMP", "TAPE WOW", "TAPE SAT", "MOD MIX", "MOD DEPTH", "LOFI RATE", "SUB LEVEL", "NOISE"};   // (the effects too: any lane can ride one)
 static u8 gMot[NMOT][64]; static int gMotTgt[NMOT] = {0, 2, 4, 12}, gMotOn[NMOT], gMotRec = -1, gMotRecArmed = 0, gMotBars = 1;
 static float gMotPh = 0; static const int MOT_BARS[4] = {1, 2, 4, 8};
 static float* motPtr(int t) {
@@ -6515,7 +6516,9 @@ static float* motPtr(int t) {
 	case 0: return &gOsc[0].pos; case 1: return &gOsc[1].pos; case 2: return &gCutoff; case 3: return &gRes;
 	case 4: return &gOfCut; case 5: return &gOfRes; case 6: return &gOsc[0].warpAmt; case 7: return &gOsc[1].warpAmt;
 	case 8: return &gFxColor; case 9: return &gDlyMix; case 10: return &gRevMix; case 11: return &gGrainScan;
-	default: return &gMacro[t - 12];
+	case 16: return &gFxMix; case 17: return &gChorus; case 18: return &gOtt; case 19: return &gPump; case 20: return &gRevSize; case 21: return &gRevDamp;
+	case 22: return &gDlyWow; case 23: return &gDlySat; case 24: return &gModMix; case 25: return &gModDepth; case 26: return &gLofiRate; case 27: return &gSubLevel; case 28: return &gNoiseLevel;
+	default: return &gMacro[(t - 12) & 3];
 	}
 }
 static void motTick(float dt) {   // main thread, inside the voice lock
@@ -6544,6 +6547,7 @@ static void motTick(float dt) {   // main thread, inside the voice lock
 }
 #define MOT_Y 58
 #define MOT_LH 43
+static void downTri(int x, int y, const u8* c);
 static void drawMotion(void) {
 	char b[24]; snprintf(b, sizeof(b), "LOOP %d BAR%s", MOT_BARS[gMotBars], gMotBars ? "S" : "");
 	rect(4, 41, 92, 14, RGB3(TH->tab)); text(8, 44, b, 1, RGB3(TH->tabTxt));
@@ -6551,7 +6555,7 @@ static void drawMotion(void) {
 	for (int l = 0; l < NMOT; l++) {
 		int y = MOT_Y + l * MOT_LH, h = MOT_LH - 4;
 		rect(4, y, 70, h, RGB3(TH->pad));
-		text(8, y + 3, MTGT_NAMES[gMotTgt[l]], 1, RGB3(TH->val));
+		text(8, y + 3, MTGT_NAMES[gMotTgt[l]], 1, RGB3(TH->val)); downTri(64, y + 12, TH->dim);   // tap the name: what the lane moves
 		const u8* oc = gMotOn[l] ? TH->keyOn : TH->tab; rect(8, y + 18, 28, 16, oc[0], oc[1], oc[2]); text(12, y + 22, "ON", 1, gMotOn[l] ? 0 : TH->tabTxt[0], gMotOn[l] ? 0 : TH->tabTxt[1], gMotOn[l] ? 0 : TH->tabTxt[2]);
 		const u8* rc = gMotRec == l ? TH->warn : TH->tab; rect(40, y + 18, 30, 16, rc[0], rc[1], rc[2]); text(44, y + 22, "REC", 1, RGB3(TH->tabTxt));
 		rect(78, y, 238, h, RGB3(TH->pad));
@@ -12345,8 +12349,8 @@ typedef struct { float x, y, vx, vy, life, col; } Part;
 static Part gPart[NPART];
 static void partSpawn(int n) {
 	for (int i = 0; i < NPART && n > 0; i++) if (gPart[i].life <= 0) {
-		float a = (rand() % 6283) / 1000.0f, sp = 40 + rand() % 120;
-		gPart[i] = (Part){200 + (rand() % 120 - 60), 120 + (rand() % 60 - 30), cosf(a) * sp, sinf(a) * sp - 30, 1.0f, (rand() % 100) / 100.0f}; n--;
+		float a = (rand() % 6283) / 1000.0f, sp = 70 + rand() % 160;
+		gPart[i] = (Part){200 + (rand() % 160 - 80), 120 + (rand() % 80 - 40), cosf(a) * sp, sinf(a) * sp - 40, 1.0f, gVisEnv * 0.5f + (rand() % 50) / 100.0f}; n--;
 	}
 }
 static void partDraw(float dt) {
@@ -12354,9 +12358,10 @@ static void partDraw(float dt) {
 	for (int i = 0; i < NPART; i++) {
 		Part* p = &gPart[i]; if (p->life <= 0) continue;
 		p->x += p->vx * dt; p->y += p->vy * dt; p->vy += 40 * dt; p->vx *= 0.99f; p->life -= dt * 0.7f;
-		float r, g, b; hue(p->col, &r, &g, &b); float sz = 1.5f + 3 * p->life;
-		vRect(p->x - sz, p->y - sz, sz * 2, sz * 2, rgba(r, g, b, p->life * 0.35f));
-		vRect(p->x - 1, p->y - 1, 2, 2, rgba(1, 1, 1, p->life));
+		float r, g, b; hue(p->col, &r, &g, &b); float sz = 2.5f + 5 * p->life;   // (brighter and bigger: at 0.35 they barely showed)
+		vRect(p->x - sz, p->y - sz, sz * 2, sz * 2, rgba(r, g, b, p->life * 0.55f));
+		vRect(p->x - sz * 0.45f, p->y - sz * 0.45f, sz * 0.9f, sz * 0.9f, rgba(r, g, b, p->life * 0.9f));
+		vRect(p->x - 1.5f, p->y - 1.5f, 3, 3, rgba(1, 1, 1, p->life));
 	}
 	blendAdd(0);
 }
@@ -12580,7 +12585,7 @@ static void visFull(void) {
 	else if (mode == 8) visKaleido();
 	else if (mode == 9) visRipples();
 	if (gVisParts) {
-		static unsigned lastId = 0; if (gIdc != lastId) { gVisBurst += 14; lastId = gIdc; }
+		static unsigned lastId = 0; if (gIdc != lastId) { gVisBurst += 24; lastId = gIdc; }
 		if (gVisBurst > 0) { partSpawn(gVisBurst); gVisBurst = 0; }
 		partDraw(1.0f / 60);
 	} else gVisBurst = 0;
