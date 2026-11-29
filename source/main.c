@@ -3670,7 +3670,7 @@ static void x_jetcomb(SPatch* p) { p->master = 0.55f; OA.table = T_BASIC; OA.pos
 static void x_wiredrone(SPatch* p) { p->master = 0.6f; OA.table = T_BASIC; OA.pos = SAW; OA.uni = 2; OA.detune = 6; ENV1(1.0f, 0, 1.0f, 1.0f, 2.5f);
 	ENV2(1.5f, 0, 4.0f, 0.3f, 2.0f); OUTF(OF_COMBM, 0.4f, 0.85f, 0.2f, 0); MOD(2, SRC_ENV2, DST_OFCUT, 0.5f); NOSTICK; MOD(1, SRC_STICK, DST_OFCUT, 0.4f); REVB(0.35f, RV_HALL); }
 static void k_reel(SPatch* p) { p->master = 0.65f; OA.table = T_DIGITAL; OA.pos = 0.25f; OB.on = 1; OB.table = T_BASIC; OB.pos = TRI; OB.level = 0.35f; ENV1(0.002f, 0, 1.4f, 0.2f, 0.5f);
-	OUTF(OF_CREAMY, 0.5f, 0.15f, 0, 0); MOD(2, SRC_NOTE, DST_OFCUT, -0.45f); MOD(3, SRC_VEL, DST_OFCUT, 0.2f); DLYS(0.12f, S4, DL_TAPE); p->dlyWow = 0.6f; REVB(0.15f, RV_ROOM); }   // high notes darker, like an old sampler
+	OUTF(OF_CREAMY, 0.6f, 0.15f, 0, 0); MOD(2, SRC_NOTE, DST_OFCUT, -0.12f); MOD(3, SRC_VEL, DST_OFCUT, 0.2f); DLYS(0.12f, S4, DL_TAPE); p->dlyWow = 0.6f; REVB(0.15f, RV_ROOM); }   // high notes a little darker, like an old sampler (at -0.45 the filter closed over the high notes: they got quieter)
 static void k_glasstop(SPatch* p) { p->master = 0.6f; OA.table = T_BASIC; OA.pos = SINE; OB.on = 1; OB.table = T_HARMONIX; OB.oct = 1; OB.level = 0.3f; ENV1(0.002f, 0, 1.6f, 0.15f, 0.7f);
 	OUTF(OF_L12, 0.35f, 0.2f, 0, 0); MOD(2, SRC_NOTE, DST_OFCUT, 0.45f); REVB(0.25f, RV_PLATE); }   // the opposite: glassy top, soft low end
 static void q_turntable(SPatch* p) { p->master = 0.6f; OA.table = T_BASIC; OA.pos = SAW; p->voiceMode = 1; p->bendRange = 12; p->lofiBits = 2; p->lofiRate = 0.4f;
@@ -8874,19 +8874,19 @@ static int tapeTouch(int x, int y, int press, int release) {
 // ---- MIX: a strip per part - LEAD, CHORD, BASS (their own FX send: how much goes through the master FX / the effect
 // buses), DRUMS, the 4 TAPE tracks - and the MASTER. Level faders, M(ute) and S(olo). Sub-tab TAPE: the tape recorder.
 static int gMixSub = 0, gMixDrag = -1, gMixDragK = 0, gMixY0 = 0; static float gMixT0 = 0;
-#define NMIXS 9
-static const char* MIX_NAMES[NMIXS] = {"LEAD", "CHRD", "BASS", "DRUM", "T1", "T2", "T3", "T4", "MSTR"};
-static const u8 MIX_COL[NMIXS][3] = {{85, 255, 255}, {255, 85, 255}, {255, 255, 85}, {85, 255, 85}, {230, 150, 90}, {230, 150, 90}, {230, 150, 90}, {230, 150, 90}, {220, 224, 235}};
+#define NMIXS 10
+static const char* MIX_NAMES[NMIXS] = {"SYN", "CHD", "BAS", "DRM", "T1", "T2", "T3", "T4", "GRN", "MST"};   // GRN: the patch's GRAIN LEVEL
+static const u8 MIX_COL[NMIXS][3] = {{85, 255, 255}, {255, 85, 255}, {255, 255, 85}, {85, 255, 85}, {230, 150, 90}, {230, 150, 90}, {230, 150, 90}, {230, 150, 90}, {190, 140, 255}, {220, 224, 235}};
 #define MX_FT 58
 #define MX_FB 156
 #define MX_SY 166
 #define MX_BY 180
-static float* mixLvl(int k) { return k < 3 ? &gPartLvl[k] : k == 3 ? &gDrumLevel : k < 8 ? &gTpLevel[k - 4] : &gMixOut; }
+static float* mixLvl(int k) { return k < 3 ? &gPartLvl[k] : k == 3 ? &gDrumLevel : k < 8 ? &gTpLevel[k - 4] : k == 8 ? &gGrainLevel : &gMixOut; }
 static int mixBoost(int k);
 static float mixMax(int k) { return mixBoost(k) ? 2.0f : 1.0f; }
 // MIX faders, like a desk's: positions in dB, not volume - unity (0 dB) three quarters up with +6 above it for the parts and
 // MSTR (drums and tape: 0 dB at the top), -60 near the bottom, off at the very bottom. They move by how far you drag, not to where you touch
-static int mixBoost(int k) { return k < 3 || k == 8; }
+static int mixBoost(int k) { return k < 3 || k == 9; }
 static float fadDb(float t, int boost) {   // position > dB (-100 = off)
 	static const float P[6] = {0, 0.05f, 0.25f, 0.5f, 0.75f, 1}, B[6] = {-100, -60, -30, -12, 0, 6}, Q[5] = {0, 0.05f, 0.3f, 0.6f, 1}, C[5] = {-100, -60, -30, -12, 0};
 	const float* x = boost ? P : Q, * y = boost ? B : C; int n = boost ? 6 : 5;
@@ -8913,7 +8913,7 @@ static void drawMixer(void) {
 	if (gMixSub == 2) { drawTapeView(); return; }
 	int solo = gSoloAny(), n = mixCols(), w = 320 / n;
 	for (int k = 0; k < n; k++) {
-		int x = k * w, cx = x + w / 2; const u8* c = MIX_COL[k]; int off = mixMuted(k) || (solo && k < 8 && !gPartSolo[k]);
+		int x = k * w, cx = x + w / 2; const u8* c = MIX_COL[k]; int off = mixMuted(k) || (solo && k < 8 && !gPartSolo[k]) || (k == 8 && !gGrains);   // GRN: dim while the patch's GRAINS are off
 		static const char* SN[3] = {"SYNTH", "CHORD", "BASS"}; const char* nm = gMixSub == 1 ? SN[k] : MIX_NAMES[k];
 		text(cx - (int)strlen(nm) * 4, 42, nm, 1, off ? c[0] / 3 : c[0], off ? c[1] / 3 : c[1], off ? c[2] / 3 : c[2]);
 		int bo = mixBoost(k); float t = gMixSub == 1 ? gPartSend[k] : ampFad(*mixLvl(k), bo); if (t > 1) t = 1; if (t < 0) t = 0;
@@ -8921,8 +8921,8 @@ static void drawMixer(void) {
 		vfader(cx, MXV_T, MXV_B, w - 10, t, 0, gMixSub == 1 ? A : c, off, v);
 		if (gMixSub == 0) {
 			int u = MXV_B - (int)((MXV_B - MXV_T) * dbFad(0, bo)); rect(cx - (w - 10) / 2 - 3, u, 2, 1, RGB3(TH->txt)); rect(cx + (w - 10) / 2 + 1, u, 2, 1, RGB3(TH->txt));   // the 0 dB mark
-			if (k < 4 || k == 8) {   // the meter, beside the fader
-				float m = k < 4 && (mixMuted(k) || (solo && !gPartSolo[k])) ? 0 : gMtr[k], mt = ampFad(m, 0); int mx = cx + (w - 10) / 2 + 3, H = MXV_B - MXV_T, mh = (int)(H * mt);
+			if (k < 4 || k == 9) {   // the meter, beside the fader
+				float m = k < 4 && (mixMuted(k) || (solo && !gPartSolo[k])) ? 0 : gMtr[k == 9 ? 8 : k], mt = ampFad(m, 0); int mx = cx + (w - 10) / 2 + 3, H = MXV_B - MXV_T, mh = (int)(H * mt);
 				rect(mx, MXV_T, 3, H, RGB3(TH->pad));
 				if (mh > 0) { int y6 = MXV_B - (int)(H * dbFad(-6, 0)); for (int yy = MXV_B - mh; yy < MXV_B; yy++) { u8 r_ = yy < MXV_T + 2 && m >= 0.99f ? 255 : yy < y6 ? 255 : 90, g_ = yy < MXV_T + 2 && m >= 0.99f ? 60 : yy < y6 ? 200 : 220, b_ = 80; rect(mx, yy, 3, 1, r_, g_, b_); } }
 			}
@@ -8953,7 +8953,7 @@ static int mixTouch(int x, int y, int press, int release) {   // 1 = redraw
 	float t = gMixT0 + (gMixY0 - y) / (float)(MXV_B - MXV_T); t = t < 0 ? 0 : t > 1 ? 1 : t;
 	if (gMixSub == 1) { gPartSend[k] = t; gSeqSaveDue = 1; return 1; }
 	{ int bo = mixBoost(k); float u = dbFad(0, bo); if (fabsf(t - u) < 0.02f) t = u; *mixLvl(k) = t == u ? 1 : fadAmp(t, bo); }   // a catch at 0 dB
-	if (k >= 4 && k < 8) tapeVol(k - 4); if (k == 3) gEdited = 1; if (k < 3) gSeqSaveDue = 1;
+	if (k >= 4 && k < 8) tapeVol(k - 4); if (k == 3 || k == 8) gEdited = 1; if (k < 3) gSeqSaveDue = 1;
 	return 1;
 }
 // ---- CHIP > FX: the second sound chip's parts (sub, chip square, drums and kits, chip effects) skip the speakers and
@@ -13396,6 +13396,16 @@ int main(void) {
 				if (kDown & KEY_L) { selCombo = 1; int r = histStep(1); say(r == 1 ? "UNDO: PATTERN" : r == 2 ? "UNDO: PATCH EDIT" : r == 3 ? "UNDO: DRUMS" : "NOTHING TO UNDO"); topDirty = botDirty = 1; }
 				if (kDown & KEY_R) { selCombo = 1; int r = histStep(0); say(r == 1 ? "REDO: PATTERN" : r == 2 ? "REDO: PATCH EDIT" : r == 3 ? "REDO: DRUMS" : "NOTHING TO REDO"); topDirty = botDirty = 1; }
 				if (kDown & KEY_DDOWN) { selCombo = 1; startAct = 2; }   // PANIC, below
+				if ((kDown & (KEY_DLEFT | KEY_DRIGHT)) && gQuickBar < 0 && qBar < 0 && qHold < 0 && !gPads && !gMixOn) {   // SELECT + LEFT / RIGHT: this part's own pages (OSC A > B > SUB, FILTER > ENV 1..., MATRIX > LFOs > MOTION, the FX blocks, ROLL > DRUMS > SONG > TAPE > TAPE SEQ)
+					int d = (kDown & KEY_DRIGHT) ? 1 : -1; const char* nm = NULL; selCombo = 1;
+					static const char* FS[4] = {"FILTER", "ENV 1", "ENV 2", "ENV 3+4"}, * MV[5] = {"MATRIX", "LFO 1+2", "LFO 3", "LFO 4", "MOTION"}, * SV[5] = {"PIANO ROLL", "DRUMS", "SONG", "TAPE", "TAPE SEQ"};
+					if (page >= 1 && page <= 3) { page = 1 + (page - 1 + d + 3) % 3; nm = PAGE_NAMES[page]; }
+					else if (page == 4) { gPnlSub[1] = (gPnlSub[1] + d + 4) % 4; nm = FS[gPnlSub[1]]; }
+					else if (page == 5) { gModView = (gModView + d + 5) % 5; gMxDrag = -1; gMxPick = -1; gLfPick = -1; nm = MV[gModView]; }
+					else if (page == 10) { gPnlSub[2] = (gPnlSub[2] + d + 5) % 5; nm = PNL_FX[gPnlSub[2]].tab; }
+					else if (page == 7 || page == 11) { static const int PV[5] = {0, 3, 1, 2, 4}; int cur = page == 11 || gPatView == 3 ? 1 : gPatView == 1 ? 2 : gPatView == 2 ? 3 : gPatView == 4 ? 4 : 0; cur = (cur + d + 5) % 5; page = 7; gStepEd = -1; gDgEd = 0; gPatView = PV[cur]; nm = SV[cur]; }
+					if (nm) { say(nm); topDirty = botDirty = 1; } kDown &= ~(KEY_DLEFT | KEY_DRIGHT);
+				}
 				if (kDown & KEY_DUP) { selCombo = 1; gStickMode = (gStickMode + 1) % NSM; char m[40]; snprintf(m, sizeof m, "CIRCLE PAD: %s", STICK_NAMES[gStickMode]); say(m); topDirty = botDirty = 1; }   // SELECT + UP: the circle pad's next mode (any time: playing, recording)
 				if ((kDown & KEY_B) && gQuickBar < 0) { selCombo = 1; liveRecToggle(); kDown &= ~KEY_B; topDirty = botDirty = 1; }   // SELECT + B: RECORD
 				if ((kDown & (KEY_DLEFT | KEY_DRIGHT)) && page == 7 && gQuickBar < 0 && nudgeArmed()) { nudgeDo(kDown & KEY_DLEFT ? -1 : 1); topDirty = botDirty = 1; }   // SELECT + < >: NUDGE
@@ -13559,7 +13569,7 @@ int main(void) {
 		static int tabWant = -1;   // DEVICE, web: a tap on the top's tabs (0 PATCH, 1-8 OSC..MIX, 9 VIS, 10 HW)
 		if ((kDown & (KEY_L | KEY_R)) || tabWant >= 0) {   // shoulders: the bottom screen's tabs, left / right (OSC FILT MOD VOICE FX SEQ PADS); octaves are the OCT buttons
 			int d = (kDown & KEY_R) ? 1 : -1, cur = gMixOn ? 7 : gPads ? 6 : chipOfPage(page), b = cur < 0 ? (d > 0 ? 0 : NCHIP - 1) : (cur + d + NCHIP) % NCHIP;
-			if (!gCtl) {   // DEVICE: L / R step through every part of the device, in the order the top's tabs show them: PATCH, OSC ... MIX, VIS, HW
+			{   // L / R step through every part of the device, in the order the top's tabs show them: PATCH, OSC ... MIX, VIS, HW (both CONTROLS modes; a part's own pages: SELECT + LEFT / RIGHT)
 				int pos = page == 0 && !gPads && !gMixOn ? 0 : page == 8 && !gPads && !gMixOn ? 9 : page == 9 && !gPads && !gMixOn ? 10 : cur >= 0 ? cur + 1 : 1;
 				int np = tabWant >= 0 ? tabWant : (pos + d + 11) % 11; tabWant = -1;
 				if (np == 0 || np >= 9) { gPads = 0; gMixOn = 0; page = np == 0 ? 0 : np == 9 ? 8 : 9; say(np == 0 ? "PATCH" : np == 9 ? "VISUALIZER" : "HARDWARE"); topDirty = botDirty = 1; goto lrDone; }
