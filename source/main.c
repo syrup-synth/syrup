@@ -12000,7 +12000,7 @@ static void partMuteToggle(int k) {
 	if (k == 2 && gPartMute[2]) bassStop();
 	char m[32]; snprintf(m, sizeof(m), "%s %s", PART_NAMES[k], gPartMute[k] ? "MUTED" : "ON"); say(m); gSeqSaveDue = 1;
 }
-static int partStripShown(void) { return (gGridOn && gPatView == 0 && gStepEd < 0) || (gDrumOnB && !gDgEd); }
+static int partStripShown(void) { return (gGridOn && gPatView == 0) || (gDrumOnB && !gDgEd); }
 static void drawPartStrip(void) {
 	rect(0, PART_Y - 1, 320, 240 - PART_Y + 1, RGB3(TH->bg));
 	for (int k = 0; k < 4; k++) {
