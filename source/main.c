@@ -8470,6 +8470,10 @@ static void tapeStopPlay(void) {
 #define TSQ_N 64   // four bars of 16ths, like the other sequencers
 static u8 gTsq[NTRK][TSQ_N]; static int gTsqSaveDue = 0, gTsqBars = 1, gTsqPg = 0, gTsqFollow = 1;   // gTsqBars: 1 / 2 / 4
 static int tsqUsed(int t) { for (int i = 0; i < TSQ_N; i++) if (gTsq[t][i]) return 1; return 0; }
+// a SAMPLE SEQUENCER: one hit anywhere and every track is a sample - it plays on its hits and only on them (a row
+// with none stays quiet), and any number of rows can fire on the same step. No hits at all: the tape loops as before
+static int tsqAny(void) { for (int t = 0; t < NTRK; t++) if (tsqUsed(t)) return 1; return 0; }
+static volatile int gTsqReloop = 0;   // the last hit went: the loops come back at the top of the tape (in time), not mid-bar
 static float gTsqPend[NTRK];   // a hit waiting a tick: the channel was stopped first (a stop and a start in one batch lost the start
                                 // on a channel still finishing: a 1-bar take hit every bar played every OTHER bar)
 static const int* tsqPair(int t) { return gTsqUse[t] && gTsqAlt[t * 2 + 1] >= 0 ? &gTsqAlt[t * 2] : &gTapeCh[t * 2]; }
@@ -8493,6 +8497,7 @@ static void tsqHit(int t, float vel) {   // audio thread (voice lock held), or a
 static void tsqTick(void) {   // audio thread: the hits waiting, then a new 16th of the transport
 	{ int any = 0; for (int t = 0; t < NTRK; t++) if (gTsqPend[t] > 0) { if (gCsndOK && gTapePlay && gTapeCh[t * 2 + 1] >= 0) tsqStart(t, gTsqPend[t]); gTsqPend[t] = 0; any = 1; } if (any && gCsndOK) csndExecCmds(false); }
 	static unsigned last = ~0u; if (!gSeqPlaying) { last = ~0u; return; } if (gSeqClock == last) return; last = gSeqClock;
+	if (gTsqReloop) { int L = tapeSteps(); if (L < 1) L = 16; if (gSeqClock % (unsigned)L == 0 && gTapePlay && gTapeRec < 0) tapeStartPlay(-1); if (!gTapePlay || gTapeRec >= 0) gTsqReloop = 0; }   // the loops back, on the tape's top
 	int i = (int)(gSeqClock % (unsigned)(gTsqBars * 16)), any = 0;
 	for (int t = 0; t < NTRK; t++) if (gTsq[t][i]) { tsqHit(t, gTsq[t][i] / 255.0f); any = 1; }
 	if (any) csndExecCmds(false);
@@ -8502,14 +8507,16 @@ static void tapeStartPlay(int except) {   // every track on tape (but the one re
 	if (!gCsndOK || !gTapeLen) return;
 	for (int i = 0; i < NTRK * 2; i++) gTapeCh[i] = -1;
 	int n = 0; for (int c = NCS - 1; c >= 0 && n < NTRK * 2; c--) if (csUsable(c)) gTapeCh[n++] = c;
-	gTapePlay = 1; int short_ = 0;
+	gTapePlay = 1; int short_ = 0, smp = tsqAny(); gTsqReloop = 0;
 	for (int t = 0; t < NTRK; t++) {
 		if (!gTpHave[t] || t == except) continue;
 		if (gTapeCh[t * 2 + 1] < 0) { short_ = 1; continue; }
-		if (tsqUsed(t)) {   // a sample (TAPE SEQ): its channels wait for its hits; a second pair if there's room
-			for (int k = 0; k < 2; k++) { gTsqAlt[t * 2 + k] = -1; for (int c = NCS - 1; c >= 0; c--) if (csUsable(c)) { int mine = 0; for (int j = 0; j < NTRK * 2; j++) if (gTapeCh[j] == c) mine = 1; if (!mine) { gTsqAlt[t * 2 + k] = c; break; } } }
+		if (smp) {   // a sample (TAPE SEQ): its channels wait for its hits; a second pair if there's room (a free one first)
+			for (int k = 0; k < 2; k++) stealCh(BK_CSND, gTapeCh[t * 2 + k]);   // (a voice left on them would cut the hits)
+			for (int k = 0; k < 2; k++) { gTsqAlt[t * 2 + k] = -1; for (int pass = 0; pass < 2 && gTsqAlt[t * 2 + k] < 0; pass++) for (int c = NCS - 1; c >= 0; c--) if (csUsable(c) && (pass || gCsOwner[c] == -1)) { gTsqAlt[t * 2 + k] = c; break; } }
 			if (gTsqAlt[t * 2 + 1] < 0) gTsqAlt[t * 2] = -1;
-			continue; }
+			for (int k = 0; k < 2; k++) if (gTsqAlt[t * 2 + k] >= 0) stealCh(BK_CSND, gTsqAlt[t * 2 + k]);
+			gTsqUse[t] = 0; continue; }
 		u32 l = gTpMute[t] || (gSoloAny() && !gPartSolo[4 + t]) ? 0 : (u32)(gTpLevel[t] * TAPE_GAIN * 0x8000);
 		for (int k = 0; k < 2; k++) {
 			int c = gTapeCh[t * 2 + k]; stealCh(BK_CSND, c);   // (now, not a SUB fade-out: the fade would stop the tape and pull its volume to 0 - MUTE never came back)
@@ -8793,7 +8800,7 @@ static void drawTsq(void) {   // TAPE SEQ: a row per tape track
 		int y = TSQ_Y + t * TSQ_RH, have = gTpHave[t]; static const u8 C[3] = {230, 150, 90};
 		rect(2, y, TSQ_X - 4, TSQ_RH - 4, have ? C[0] / 3 : 30, have ? C[1] / 3 : 30, have ? C[2] / 3 : 30);
 		char nm[6]; snprintf(nm, sizeof nm, "T%d", t + 1); text(10, y + 8, nm, 1, have ? C[0] : 90, have ? C[1] : 90, have ? C[2] : 90);
-		text(6, y + 20, !have ? "--" : tsqUsed(t) ? "HITS" : "LOOP", 1, RGB3(TH->dim));
+		text(6, y + 20, !have ? "--" : tsqAny() ? "HITS" : "LOOP", 1, RGB3(TH->dim));
 		for (int i = 0; i < 16; i++) {
 			int x = TSQ_X + i * cw, on = gTsq[t][o + i] != 0, at = i == head;
 			rectP(x, y, cw - 2, TSQ_RH - 4, at ? TH->grid : (i / 4) & 1 ? TH->pad : TH->bg);
@@ -8805,7 +8812,7 @@ static void drawTsq(void) {   // TAPE SEQ: a row per tape track
 	  rectP(2, TSQ_BY, TSQ_X - 4, 14, gTsqFollow ? TH->keyOn : TH->tab); text(6, TSQ_BY + 3, "FLW", 1, RGB3(gTsqFollow ? TH->ink : TH->tabTxt));
 	  for (int b = 0; b < 4; b++) { int x = TSQ_X + b * bw, on = b == gTsqPg, in = b < gTsqBars; rectP(x, TSQ_BY, bw - 2, 14, on ? TH->keyOn : in ? TH->tab : TH->pad); char n[4]; snprintf(n, sizeof n, "%d", b + 1); text(x + bw / 2 - 4, TSQ_BY + 3, n, 1, RGB3(on ? TH->ink : in ? TH->tabTxt : TH->grid)); }
 	  char lb[16]; snprintf(lb, sizeof lb, "%d BAR%s", gTsqBars, gTsqBars > 1 ? "S" : ""); int x = TSQ_X + 4 * bw; rectP(x, TSQ_BY, 318 - x, 14, TH->tab); text(x + (318 - x) / 2 - (int)strlen(lb) * 4, TSQ_BY + 3, lb, 1, RGB3(TH->tabTxt)); }
-	text(4, TSQ_BY + 20, "A TRACK WITH HITS PLAYS ONLY ON THEM", 1, RGB3(TH->dim));
+	text(4, TSQ_BY + 20, "ANY HIT: EVERY TRACK PLAYS ON ITS HITS", 1, RGB3(TH->dim));
 }
 static void ddTsqLen(int i) { static const int B[3] = {1, 2, 4}; gTsqBars = B[i]; if (gTsqPg >= gTsqBars) gTsqPg = 0; gTsqSaveDue = 1; }
 static int tsqTouch(int x, int y, int press) {
@@ -8819,8 +8826,8 @@ static int tsqTouch(int x, int y, int press) {
 	int t = (y - TSQ_Y) / TSQ_RH, cw = (320 - TSQ_X - 2) / 16;
 	if (x < TSQ_X) { if (!gTpHave[t]) say("THAT TRACK IS EMPTY: RECORD IT ON TAPE FIRST"); else if (!gTapePlay) say("PRESS PLAY: THE HITS PLAY WITH THE SEQUENCE"); else { tsqHit(t, 1); if (gCsndOK) csndExecCmds(false); } return 1; }
 	int i = (x - TSQ_X) / cw; if (i < 0 || i > 15) return 0;
-	i += gTsqPg * 16; int was = tsqUsed(t); gTsq[t][i] = gTsq[t][i] ? 0 : 255; gTsqSaveDue = 1;
-	if (was != tsqUsed(t) && gTapePlay && gTapeRec < 0) tapeStartPlay(-1);   // a track turned sample (or back to a loop)
+	i += gTsqPg * 16; int was = tsqAny(); gTsq[t][i] = gTsq[t][i] ? 0 : 255; gTsqSaveDue = 1;
+	if (was != tsqAny() && gTapePlay && gTapeRec < 0) { if (!was) tapeStartPlay(-1); else { if (gCsndOK) { for (int k = 0; k < NTRK * 2; k++) { if (gTapeCh[k] >= 0) CSND_SetPlayState(gTapeCh[k], 0); if (gTsqAlt[k] >= 0) CSND_SetPlayState(gTsqAlt[k], 0); } csndExecCmds(false); } gTsqReloop = 1; } }   // samples now (the loops stop) / loops again: back on the tape's next top
 	return 1;
 }
 static void tsqLoad(void) {   // 4 x 64 hits + the length (a 4 x 16 file from before: one bar)

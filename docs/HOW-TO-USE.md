@@ -106,7 +106,7 @@ SEQ page › TAPE. Four tracks that record what Syrup plays, in time.
 - **Arm + REC.** Arm a track and press REC. Recording starts from the top of the sequence, so every take lines up.
 - **Layer it.** Record the next part on the next track while the others play back.
 - **Speed + mute.** Each track plays at anywhere from 1/4 to 4x speed and mutes on its own. X erases a track.
-- **Tape seq.** Tap TAPE again › TAPE SEQ. Each track becomes a sample: a hit on a row plays that track from its top. A track with hits plays only on its hits, and one without stays a loop. It runs 1, 2 or 4 bars.
+- **Tape seq.** Tap TAPE again › TAPE SEQ. It's a sample sequencer: once there's a hit anywhere, every track plays from its top on its own hits, and any number of rows can fire together. Clear all the hits and the tracks loop again. It runs 1, 2 or 4 bars.
 - **Export.** WAV saves the tracks to the SD card, ready for your DAW.
 
 ## 8. Mixer
