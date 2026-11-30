@@ -13625,15 +13625,20 @@ int main(void) {
 		}
 		if (gN3 > 0 && (kDown & KEY_ZL)) { liveRecToggle(); topDirty = botDirty = 1; }   // ZL: live REC (with the count-in)
 		static int tabWant = -1;   // DEVICE, web: a tap on the top's tabs (0 PATCH, 1-8 OSC..MIX, 9 VIS, 10 HW)
-		if ((kDown & (KEY_L | KEY_R)) && tabWant < 0) {   // L / R: the top screen's tabs and their pages, in order (PATCH, OSC A / B / SUB+NOISE, SHAPE: FILTER+ENV / LFO+MOD, FX: VOICE+FX / MASTER FX, SEQ: ARP+SEQ / DRUMS, VIS, HW)
-			static const int ORD[NPAGES] = {0, 1, 2, 3, 4, 5, 6, 10, 7, 11, 8, 9};
-			int d = (kDown & KEY_R) ? 1 : -1, at = 0; kDown &= ~(KEY_L | KEY_R);
-			for (int i = 0; i < NPAGES; i++) if (ORD[i] == page) at = i;
-			if (gPads || gMixOn) at = d > 0 ? at - 1 : at + 1;   // from PADS / MIX: the page under them first
-			at = (at + d + NPAGES) % NPAGES; page = ORD[at]; gPads = 0; gMixOn = 0; gStepEd = -1; gDgEd = 0;
-			if (page == 5) { gMxDrag = -1; gMxPick = -1; gLfPick = -1; }
-			if (page == 7) gPatView = 0;
-			char m[32]; snprintf(m, sizeof m, "%s: %s", SECT_NAMES[PAGE_SECT[page]], SUB_NAMES[page]); say(m); topDirty = botDirty = 1;
+		if ((kDown & (KEY_L | KEY_R)) && tabWant < 0) {   // L / R: the top screen's tabs and their pages, then PADS and MIX (PATCH, OSC A / B / SUB+NOISE, FILTER+ENV, LFO+MOD, VOICE+FX, MASTER FX, ARP+SEQ, DRUMS, PADS, MIX, VIS, HW)
+			static const int ORD[] = {0, 1, 2, 3, 4, 5, 6, 10, 7, 11, -1, -2, 8, 9}; const int NO = (int)(sizeof ORD / sizeof ORD[0]);   // -1 PADS, -2 MIX
+			int d = (kDown & KEY_R) ? 1 : -1, at = 0, cur = gMixOn ? -2 : gPads ? -1 : page; kDown &= ~(KEY_L | KEY_R);
+			for (int i = 0; i < NO; i++) if (ORD[i] == cur) at = i;
+			at = (at + d + NO) % NO; int to = ORD[at]; gStepEd = -1; gDgEd = 0;
+			if (to == -1) { gMixOn = 0; gPads = 1; gPadSel = -1; if (page == 7 || page == 11) page = 1; say("PADS"); }
+			else if (to == -2) { gPads = 0; gMixOn = 1; if (!latch) playSet(NULL, 0, 0.8f); say("MIX"); }
+			else {
+				gPads = 0; gMixOn = 0; page = to;
+				if (page == 5) { gMxDrag = -1; gMxPick = -1; gLfPick = -1; }
+				if (page == 7) gPatView = 0;
+				char m[32]; snprintf(m, sizeof m, "%s: %s", SECT_NAMES[PAGE_SECT[page]], SUB_NAMES[page]); say(m);
+			}
+			topDirty = botDirty = 1;
 		}
 		if ((kDown & (KEY_L | KEY_R)) || tabWant >= 0) {   // shoulders: the bottom screen's tabs, left / right (OSC FILT MOD VOICE FX SEQ PADS); octaves are the OCT buttons
 			int d = (kDown & KEY_R) ? 1 : -1, cur = gMixOn ? 7 : gPads ? 6 : chipOfPage(page), b = cur < 0 ? (d > 0 ? 0 : NCHIP - 1) : (cur + d + NCHIP) % NCHIP;

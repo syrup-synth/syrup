@@ -69,6 +69,11 @@ static void SCRIPT(int fr) {
 	if (fr == 270) HD = KEY_R;
 	if (fr == 272) { if (gCurPage != 2) fail("R: OSC A should step to OSC B (%d)", gCurPage); }
 	if (fr == 274) HD = KEY_L;
-	if (fr == 276) { if (gCurPage != 1) fail("L: OSC B should step back to OSC A (%d)", gCurPage); done = 1; }
+	if (fr == 276) { if (gCurPage != 1) fail("L: OSC B should step back to OSC A (%d)", gCurPage); gPageWant = 11; }
+	if (fr == 278) HD = KEY_R;   // DRUMS > PADS > MIX > VIS
+	if (fr == 280) { if (!gPads) fail("R from DRUMS should be PADS"); HD = KEY_R; }
+	if (fr == 282) { if (!gMixOn || gPads) fail("R from PADS should be MIX"); HD = KEY_R; }
+	if (fr == 284) { if (gMixOn || gCurPage != 8) fail("R from MIX should be VIS (%d)", gCurPage); HD = KEY_L; }
+	if (fr == 286) { if (!gMixOn) fail("L from VIS should be MIX"); done = 1; }
 }
-int main(void) { TEST_DEVICE = 1; mkdir("sd", 0777); mkdir("shots", 0777); remove("sd/settings.bin"); loadFont(); FRMAX = 288; app_main(); if (!done) fail("didn't run"); printf("device: the DEVICE controls\n"); return gFails ? 1 : 0; }
+int main(void) { TEST_DEVICE = 1; mkdir("sd", 0777); mkdir("shots", 0777); remove("sd/settings.bin"); loadFont(); FRMAX = 290; app_main(); if (!done) fail("didn't run"); printf("device: the DEVICE controls\n"); return gFails ? 1 : 0; }
