@@ -163,7 +163,7 @@ To save, press A twice on the PATCH page: the first press shows which USER slot 
 | B | LATCH. On the piano roll / drum grid: take the note / hit away (hold on a drum: its SOUND) |
 | Circle pad | HARDWARE > CIRCLE PAD, or SELECT + UP any time (playing, recording): XY PAD (the default: pushes the XY pad's dot, it stays), XY SPRING (the dot follows the pad and goes back when you let go), PAGE (the page's two main values), DATA, BEND + MOD, MACROS. A patch that uses STICK (STICK THEREMIN, TALK BOX) gets bend + STICK. On the piano roll and the drum grid it's the edit cursor |
 | C-stick (New 3DS) | Turns the knob that's picked (up / right = more); tap a slider on the bottom screen to pick it |
-| L / R | Through every part of the device: PATCH, OSC, FILT, MOD, VOICE, FX, SEQ, PADS, MIX, VIS, HW |
+| L / R | Through the top screen's tabs and their pages (OSC A, OSC B, SUB ...; FILTER, ENV 1 ...; MATRIX, LFOs, MOTION ...), then PADS and MIX |
 | Top left | The transport: STP / RUN / REC. Top right: PATCH, VIS or HW when you're there |
 
 CLASSIC (the old layout) is below.
