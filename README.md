@@ -69,3 +69,7 @@ Open an [issue](../../issues) with what you did, what happened, and which build 
 ## Building
 
 Needs devkitPro (devkitARM, libctru, citro2d / citro3d, 3ds-curl). `make` builds `syrup.3dsx`; the GitHub Actions workflow also builds the `.cia`. The web version builds with Emscripten (`bash web/build.sh`). Host tests (no console needed): `python3 tests/host/run_tests.py`.
+
+## License
+
+Syrup is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License v3.0. See [LICENSE](LICENSE). The libraries it's built on keep their own licenses: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
