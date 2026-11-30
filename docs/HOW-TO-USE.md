@@ -134,6 +134,6 @@ START menu. A session holds the sound, the patterns, the song and the drums toge
 <img src="img/start-menu.png" width="400" alt="START menu">
 
 - **Save session.** It opens a keyboard with a random name already filled in. Keep it or type your own. The date is saved too.
-- **Load session.** Steps through your sessions, newest first. After them come the EXAMPLE SESSION (a demo song to pull apart) and the DEMO TRACK (the video's song as four takes on the 4-track).
+- **Load session.** Lists your sessions, newest first.
 - **New session.** Asks whether to save this one first, then starts clean.
 - **Undo.** SELECT + L undoes and SELECT + R redoes. Everything else saves itself as you go.

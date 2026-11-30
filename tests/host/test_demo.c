@@ -5,7 +5,7 @@
 static int done = 0;
 static void SCRIPT(int fr) {
 	HD = 0; TOUCH = 0;
-	if (fr == 4) { gSeqLen = 16; stepSetNote(0, 60, 1); gBPM = 100; lsOpenSessions(); int k = -1; for (int i = 0; i < gLsN; i++) if (!strcmp(gLsNm[i], "DEMO TRACK")) k = i; if (k < 0) { fail("LOAD SESSION should list DEMO TRACK"); return; } lsPick(k); }
+	if (fr == 4) { gSeqLen = 16; stepSetNote(0, 60, 1); gBPM = 100; lsOpenSessions(); for (int i = 0; gLs && i < gLsN; i++) if (!strcmp(gLsNm[i], "DEMO TRACK") || !strcmp(gLsNm[i], "EXAMPLE")) fail("LOAD SESSION shouldn't list the example songs (%s)", gLsNm[i]); gLs = 0; demoOpen(); }   // (the loader stays: the takes' file format)
 	if (fr == 8) {
 		int n = 0; for (int t = 0; t < NTRK; t++) n += gTpHave[t];
 		if (n != 4) fail("DEMO TRACK should put 4 takes on the tape (%d)", n);

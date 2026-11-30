@@ -5360,8 +5360,7 @@ static void drawHelp(void) {   // L / R flip the slides; any other button closes
 		 "  SELECT + DOWN, OR PANIC ON THE BOTTOM ROW",
 		 "MIDI LEARN",
 		 "  PICK A CONTROL, START > MIDI LEARN, TURN A KNOB",
-		 "DEMO SONG",
-		 "  START > LOAD SESSION > DEMO TRACK", NULL},
+		 NULL},
 	};
 	int y = 22;
 	const char* const* SL = (gHelpSlide == 0 && !gCtl) ? DEV : S[gHelpSlide];
@@ -11466,12 +11465,11 @@ static void lsOpenBars(void) {
 	lsOpen("PATTERN BARS", nb + 2, (gSeqLen + ROLL_VIEW - 1) / ROLL_VIEW - 1, LS_BARS);
 }
 static int sessionCount(void); static void sessionNameRead(int k, char* name, int nn, char* when, int wn);
-static void lsOpenSessions(void) {   // LOAD SESSION: the saved sessions, newest first, then the EXAMPLE
+static void lsOpenSessions(void) {   // LOAD SESSION: the saved sessions, newest first
 	int n = sessionCount(), m = 0;
 	for (int k = n; k >= 1 && m < LS_MAX - 2; k--) { char nm[24], wh[24]; sessionNameRead(k, nm, sizeof nm, wh, sizeof wh);
 		if (nm[0]) snprintf(gLsNm[m], 14, "%.13s", nm); else snprintf(gLsNm[m], 14, "SESSION %d", k); gLsSess[m++] = k; }
-	snprintf(gLsNm[m], 14, "EXAMPLE"); gLsSess[m++] = 0;
-	snprintf(gLsNm[m], 14, "DEMO TRACK"); gLsSess[m++] = -2;   // the release video's song, four takes on the tape
+	if (!m) { say("NO SESSIONS SAVED YET: START > SAVE SESSION"); return; }   // (no EXAMPLE / DEMO TRACK any more)
 	lsOpen(n ? "LOAD SESSION (NEWEST FIRST)" : "LOAD SESSION: NONE SAVED YET", m, 0, LS_SESS);
 }
 static void lsOpenNewSession(void) {   // NEW SESSION: save this one first, or not
@@ -13130,9 +13128,10 @@ static void tapeErase(int t); static void seqLoad(void);
 #include "example_session.h"
 static int sessionLoadFiles(void) {   // voice lock let go: copy the next session's files into place (returns how many are saved, or -1: the example)
 	int n = sessionCount();
-	// newest first, then back, then the EXAMPLE (gSessAt 0), then the newest again
+	if (n == 0) return -2;   // nothing saved (there's no EXAMPLE any more)
+	// newest first, then back, then the newest again
 	if (gSessWant >= 0 && gSessWant <= n) { gSessAt = gSessWant; gSessWant = -1; }   // picked from the LOAD SESSION list
-	else gSessAt = n == 0 ? 0 : gSessAt < 0 || gSessAt > n || gSessAt == 0 ? n : gSessAt - 1;
+	else gSessAt = n == 0 ? 0 : gSessAt <= 1 || gSessAt > n ? n : gSessAt - 1;   // (newest first, round again: the example is gone)
 	saverIdle();   // (the SAVER isn't halfway through one of these files)
 	if (gSessAt == 0) {
 		static const unsigned char* EX[3] = {EX_LAST, EX_SEQ, EX_DRUMS}; static const int EXN[3] = {sizeof(EX_LAST), sizeof(EX_SEQ), sizeof(EX_DRUMS)};
@@ -14193,7 +14192,7 @@ int main(void) {
 		if (gTsqSaveDue) { gTsqSaveDue = 0; tsqSave(); }
 		if (gUserSaveDue) { gUserSaveDue = 0; WHERE("USER SAVE"); if (!userSave()) say("COULDN'T SAVE THE PATCH TO THE SD CARD"); }
 		if (gSessDue) { int w = gSessDue; gSessDue = 0;   // SESSIONS: the file work, with the voice lock let go
-			if (w == 3) { int n = sessionLoadFiles(); LightLock_Lock(&gVoiceLock); sessionLoadApply(n < 0 ? 0 : n); LightLock_Unlock(&gVoiceLock); topDirty = botDirty = 1; }
+			if (w == 3) { int n = sessionLoadFiles(); if (n == -2) { say("NO SESSIONS SAVED YET: START > SAVE SESSION"); topDirty = botDirty = 1; } else { LightLock_Lock(&gVoiceLock); sessionLoadApply(n < 0 ? 0 : n); LightLock_Unlock(&gVoiceLock); topDirty = botDirty = 1; } }
 			else if (w == 1 || w == 2) { char def[24]; sessionRandomName(def, sizeof(def)); gKb.sess = w; kbOpen(2, "NAME THIS SESSION", def); topDirty = botDirty = 1; }   // the name: the keyboard, a random one already typed in (cancel keeps it)
 			else { char nm[24]; snprintf(nm, sizeof nm, "%s", gKbDone); w = gKb.sess;   // 4: the keyboard's done
 				LightLock_Lock(&gVoiceLock); seqSnap(); lastSnap(); LightLock_Unlock(&gVoiceLock);
