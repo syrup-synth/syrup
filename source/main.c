@@ -5638,9 +5638,9 @@ static void drawGrid(void) {
 	char pb[8]; snprintf(pb, sizeof(pb), "SONG");   // the patterns + song view (LOOP / SONG, the chain)
 	char rb[8]; if (gPreFor == 3) snprintf(rb, sizeof(rb), "WAIT"); else if (gPreFor == 2) snprintf(rb, sizeof(rb), "IN %d", (int)(gPreBeats - gPreDone) + 1); else snprintf(rb, sizeof(rb), "REC");
 	int nd = nudgeArmed();
-	const char* B[GRID_BTNS] = {gSeqMode == 1 ? "STOP" : "PLAY", pb, nd ? "<NDG" : "<LEN", nd ? "NDG>" : "LEN>", "CHRD", "TAPE", "RIFF", rb};   // CHRD: the ROLL CHORD list (a tap on the roll writes that chord)   // (octaves: L / R, or drag the keys)
+	const char* B[GRID_BTNS] = {gSeqMode == 1 ? "STOP" : "PLAY", pb, nd ? "<NDG" : "<LEN", nd ? "NDG>" : "LEN>", "CHRD", gPatView == 4 ? "TSEQ" : "TAPE", "RIFF", rb};   // CHRD: the ROLL CHORD list (a tap on the roll writes that chord)   // (octaves: L / R, or drag the keys)
 	for (int i = 0; i < GRID_BTNS; i++) {
-		int x = i * 320 / GRID_BTNS, lit = (i == 0 && gSeqMode == 1) || (i == 1 && gPatView == 1) || (i == 4 && gRollChord > 0) || (i == 5 && gPatView == 2) || i == 6 || (i == 7 && (gLiveRec || gPreFor >= 2));
+		int x = i * 320 / GRID_BTNS, lit = (i == 0 && gSeqMode == 1) || (i == 1 && gPatView == 1) || (i == 4 && gRollChord > 0) || (i == 5 && (gPatView == 2 || gPatView == 4)) || i == 6 || (i == 7 && (gLiveRec || gPreFor >= 2));
 		rectP(x + 2, XY_Y, 320 / GRID_BTNS - 4, 14, i == 7 && (gLiveRec || gPreFor >= 2) ? TH->warn : lit ? TH->keyOn : TH->tab);
 		const u8* tc = lit ? TH->ink : TH->tabTxt;
 		text(x + 160 / GRID_BTNS - (int)strlen(B[i]) * 4, XY_Y + 3, B[i], 1, tc[0], tc[1], tc[2]);
@@ -6033,6 +6033,7 @@ static void acidGen(void) {
 		gSeqLen = 64;
 	}
 }
+static void ddTapeView(int i) { gPatView = i == 2 ? 4 : i == 1 ? 2 : 0; gStepEd = -1; gDgEd = 0; }
 static void gridButtons(int x) {
 	int b = x * GRID_BTNS / 320;
 	if (b == 0) transportToggle();
@@ -6042,7 +6043,7 @@ static void gridButtons(int x) {
 	if (b == 2 && gSeqLen > 1) gSeqLen--;
 	if (b == 3 && gSeqLen < NSTEP) gSeqLen++;
 	if (b == 4) { ddOpen("ROLL CHORD (A TAP WRITES IT)", &gRollChord, NCHORD, CHORD_NAMES, NULL); return; }   // CHRD (DRUMS: tap SEQ again, or SELECT + < >)
-	if (b == 5) { gPatView = gPatView == 2 ? 0 : 2; gStepEd = -1; gDgEd = 0; }   // TAPE
+	if (b == 5) { static int pick; static const char* const TN[3] = {"PIANO ROLL", "TAPE (RECORD + LOOP)", "TAPE SEQ (TRACKS AS SAMPLES)"}; pick = gPatView == 4 ? 2 : gPatView == 2 ? 1 : 0; gStepEd = -1; gDgEd = 0; ddOpen("TAPE", &pick, 3, TN, ddTapeView); return; }   // TAPE: the tape or its sequencer
 	if (b == 6) { undoMark(); int base = riffBase(); acidGen(); gPatView = 0; gStepEd = -1; gRollLow = base; say("RIFF: IN THE ROLL'S OCTAVE - TAP AGAIN FOR A NEW ONE"); }
 }
 static void stepSetNote(int st, int nt, int on) {
