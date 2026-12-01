@@ -8915,7 +8915,7 @@ static int tapeTouch(int x, int y, int press, int release) {
 }
 // ---- MIX: a strip per part - LEAD, CHORD, BASS (their own FX send: how much goes through the master FX / the effect
 // buses), DRUMS, the 4 TAPE tracks - and the MASTER. Level faders, M(ute) and S(olo). Sub-tab TAPE: the tape recorder.
-static int gMixSub = 0, gMixDrag = -1, gMixDragK = 0, gMixY0 = 0; static float gMixT0 = 0;
+static int gMixSub = 0, gMixDrag = -1, gMixLast = 0, gMixDragK = 0, gMixY0 = 0; static float gMixT0 = 0;
 #define NMIXS 10
 static const char* MIX_NAMES[NMIXS] = {"SYN", "CHD", "BAS", "DRM", "T1", "T2", "T3", "T4", "GRN", "MST"};   // GRN: the patch's GRAIN LEVEL
 static const u8 MIX_COL[NMIXS][3] = {{85, 255, 255}, {255, 85, 255}, {255, 255, 85}, {85, 255, 85}, {230, 150, 90}, {230, 150, 90}, {230, 150, 90}, {230, 150, 90}, {190, 140, 255}, {220, 224, 235}};
@@ -8990,13 +8990,173 @@ static int mixTouch(int x, int y, int press, int release) {   // 1 = redraw
 			return 1;
 		}
 		if (y < MXV_T - 14 || y > MXV_B + 6) return 0;
-		gMixDrag = k; gMixY0 = y; gMixT0 = gMixSub == 1 ? gPartSend[k] : ampFad(*mixLvl(k), mixBoost(k)); return 0;   // grab: nothing moves until you drag
+		gMixDrag = k; gMixLast = k; gMixY0 = y; gMixT0 = gMixSub == 1 ? gPartSend[k] : ampFad(*mixLvl(k), mixBoost(k)); return 0;   // grab: nothing moves until you drag
 	}
 	float t = gMixT0 + (gMixY0 - y) / (float)(MXV_B - MXV_T); t = t < 0 ? 0 : t > 1 ? 1 : t;
 	if (gMixSub == 1) { gPartSend[k] = t; gSeqSaveDue = 1; return 1; }
 	{ int bo = mixBoost(k); float u = dbFad(0, bo); if (fabsf(t - u) < 0.02f) t = u; *mixLvl(k) = t == u ? 1 : fadAmp(t, bo); }   // a catch at 0 dB
 	if (k >= 4 && k < 8) tapeVol(k - 4); if (k == 3 || k == 8) gEdited = 1; if (k < 3) gSeqSaveDue = 1;
 	return 1;
+}
+// ---- SYRUP LINK, two-way: an FM-1 (SYRUP LINK firmware) as a controller. Its K1..K4 turn four of what you're looking at
+// (the tab's sliders, the page's list, or the mixer's faders) in banks of four, or the knobs you've ASSIGNED (MY KNOBS:
+// 4 banks of 4, any setting or fader, from any page). It shows their names and values, the patch, the tempo and the
+// transport on its own screen.
+//   FM-1 > Syrup, UDP 5008: 'S' 'L' 2, then 3-byte ops: [op, a, b]
+//     1 HELLO (a: version)   2 KNOB (a: 0..3, b: steps, signed)   3 BANK (b: +/-)   4 VIEW (b: +/-, = L / R)
+//     5 PATCH (b: +/-)   6 PLAY / STOP   7 REC   8 CHORD (next)   9 LATCH   10 PANIC
+//     11 ASSIGN (a: 0..3: the knob in this MY KNOBS bank takes what's picked on Syrup; b = 1: clear it)
+//     12 MY KNOBS (b: 1 on, 0 off, 2 toggle)
+//   Syrup > FM-1, UDP 5009 (to the address the ops came from): "SYST", version 1, flags (1 PLAY, 2 REC, 4 LATCH,
+//     8 MY KNOBS), bank, banks, BPM x 10 (2 bytes, low first), knobs (0..4); then strings, each a length byte + text:
+//     the view, its sub-page, the patch, the chord, what ASSIGN would take; then per knob: name, value,
+//     position (0..255), kind (0 a value, 1 a list, 2 empty)
+#define LKQN 64
+#define LKMY 16
+static volatile u32 gLkQ[LKQN]; static volatile u32 gLkQW = 0, gLkQR = 0;   // ops in (net thread > main loop)
+static volatile u32 gLkIp = 0; static volatile u64 gLkSeen = 0;            // the FM-1's address, when it last spoke
+static u8 gLkSt[2][256]; static volatile int gLkStI = 0, gLkStN = 0; static volatile u32 gLkStSeq = 0;   // the state out
+static int gLkRedraw = 0, gLkBank = 0, gLkBankSet = -1, gLkPend[4] = {0}, gLkHello = 0, gLkMy = 0, gLkMyBank = 0; static u64 gLkUsed = 0;
+static char gLkAsg[LKMY][24];   // MY KNOBS: "<page>:<name>" for a setting, "MIX:<k>" for a fader, "" for none (saved)
+typedef struct { Param* p; int mix; } LkIt;   // a knob's target: a setting, or mixer fader mix (p NULL, mix >= 0)
+static void lkOpIn(int op, int a, int b) {   // (net thread, or a test)
+	u32 w = gLkQW, nw = (w + 1) % LKQN; if (nw == gLkQR) return;
+	gLkQ[w] = (u32)(op & 255) << 16 | (u32)(a & 255) << 8 | (u32)(b & 255); __sync_synchronize(); gLkQW = nw;
+}
+static void lkParse(const u8* p, int n) { for (int i = 3; i + 3 <= n; i += 3) lkOpIn(p[i], p[i + 1], p[i + 2]); }
+static int lkLinked(void) { return gLkIp && osGetTime() - gLkSeen < 10000; }
+static void lkAsgSave(void) {
+	FILE* f = fopen("sdmc:/3ds/syrup/linkknobs.txt", "w"); if (!f) return;
+	for (int i = 0; i < LKMY; i++) fprintf(f, "%s\n", gLkAsg[i]); fclose(f);
+}
+static void lkAsgLoad(void) {
+	static int done = 0; if (done) return; done = 1;
+	FILE* f = fopen("sdmc:/3ds/syrup/linkknobs.txt", "r"); if (!f) return;
+	char ln[64]; for (int i = 0; i < LKMY && fgets(ln, sizeof ln, f); i++) { ln[strcspn(ln, "\r\n")] = 0; snprintf(gLkAsg[i], sizeof gLkAsg[i], "%s", ln); }
+	fclose(f);
+}
+static LkIt lkAsgItem(int i) {
+	LkIt it = {NULL, -1}; const char* a = gLkAsg[i]; if (!a[0]) return it;
+	if (!strncmp(a, "MIX:", 4)) { int k = atoi(a + 4); if (k >= 0 && k < NMIXS) it.mix = k; return it; }
+	int pg = atoi(a); const char* nm = strchr(a, ':'); if (!nm || pg < 0 || pg >= NPAGES) return it;
+	for (int j = 0; PAGES[pg][j].name; j++) if (!strcmp(PAGES[pg][j].name, nm + 1)) { it.p = &PAGES[pg][j]; break; }
+	return it;
+}
+static int lkPageOf(const Param* q) { for (int pg = 0; pg < NPAGES; pg++) for (int j = 0; PAGES[pg][j].name; j++) if (&PAGES[pg][j] == q) return pg; return -1; }
+static int lkOk(const Param* q) { return q && q->names != PRESS_RIGHT && !(q->dirty & (D_SAVE | D_INIT | D_REST | D_CLEAR | D_TILT | D_LOOPTAB | D_MICTAB | D_CAMTAB | D_DLWT | D_UPDATE | D_THEME)); }
+// what ASSIGN would take: the picked slider (DEVICE panel), the picked fader (MIX), else the list's selected setting
+static LkIt lkPicked(const int* sel) {
+	LkIt it = {NULL, -1}; int page = gCurPage;
+	if (gMixOn) { it.mix = gMixLast >= 0 && gMixLast < NMIXS ? gMixLast : 0; return it; }
+	if (!gCtl && gPnl && page != 0 && pnlSec() >= 0 && gPnlHotP) { it.p = (Param*)gPnlHotP; return it; }
+	if (page >= 0 && page < NPAGES && sel[page] < pageLen(page) && lkOk(&PAGES[page][sel[page]])) it.p = &PAGES[page][sel[page]];
+	return it;
+}
+// what the knobs turn now, all of it (the bank picks four): MY KNOBS, the mixer, the tab's sliders, or the page's list
+static int lkList(LkIt* L, int max, const char** title, const char** sub) {
+	static char t[16]; int page = gCurPage, m = 0;
+	if (gLkMy) { *title = "MY KNOBS"; *sub = ""; for (int i = 0; i < LKMY && m < max; i++) L[m++] = lkAsgItem(i); return m; }
+	if (gMixOn) { *title = "MIX"; *sub = "LEVELS"; for (int i = 0; i < NMIXS && m < max; i++) { L[m].p = NULL; L[m++].mix = i; } return m; }
+	if (gPnl && page != 0 && pnlSec() >= 0) {
+		const PnlSub* S = pnlCur(NULL); static const char* SEC[3] = {"OSC", "FILT", "FX"};
+		snprintf(t, sizeof t, "%s", SEC[pnlSec()]); *title = t; *sub = S->tab;
+		for (int i = 0; i < 4 && S->ch[i] && m < max; i++) { Param* q = pnlFind(S->ch[i], S->page); if (lkOk(q)) { L[m].p = q; L[m++].mix = -1; } }   // its choices (TABLE, the filter type ...), then its sliders: the D-pad's order
+		for (int i = 0; i < 16 && S->fd[i] && m < max; i++) { Param* q = pnlFind(S->fd[i], S->page); if (lkOk(q)) { L[m].p = q; L[m++].mix = -1; } }
+		return m;
+	}
+	*title = gPads ? "PADS" : SECT_NAMES[PAGE_SECT[page]]; *sub = SUB_NAMES[page];
+	for (int i = 0; PAGES[page][i].name && m < max; i++) if (lkOk(&PAGES[page][i])) { L[m].p = &PAGES[page][i]; L[m++].mix = -1; }
+	return m;
+}
+static float lkPos(const Param* p) {
+	float v = p->type == PT_F ? *(float*)p->p : (float)*(int*)p->p, mx = p->mx;
+	if (p->names == TABLE_NAME_DUMMY) mx = gTableCount - 1; else if (p->names == PRESET_DUMMY) mx = presetCount(gStyle) - 1;
+	if (mx <= p->mn) return 0; v = (v - p->mn) / (mx - p->mn); return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+static void lkPutS(u8* b, int* n, const char* s) { int L = (int)strlen(s); if (L > 20) L = 20; if (*n + 1 + L > 250) L = 0; b[(*n)++] = (u8)L; memcpy(b + *n, s, L); *n += L; }
+static void lkName(const LkIt* it, char* o, int len) {   // a knob's label: MY KNOBS say which page a setting is on
+	if (it->mix >= 0) { snprintf(o, len, gLkMy ? "MIX %s" : "%s", MIX_NAMES[it->mix]); return; }
+	if (!it->p) { snprintf(o, len, "---"); return; }
+	snprintf(o, len, "%s", it->p->name);
+}
+static void lkBuild(const int* sel) {   // the state, published when it changes (and once a second by the net thread)
+	LkIt L[24]; const char *ti, *su; int m = lkList(L, 24, &ti, &su);
+	int* bk = gLkMy ? &gLkMyBank : &gLkBank; int banks = (m + 3) / 4; if (banks < 1) banks = 1; if (*bk >= banks) *bk = banks - 1; if (*bk < 0) *bk = 0;
+	u8 b[256]; int n = 0; char v[24], nm[24];
+	memcpy(b, "SYST", 4); n = 4; b[n++] = 1;
+	b[n++] = (u8)((gSeqPlaying ? 1 : 0) | (gLiveRec || gPreFor >= 2 ? 2 : 0) | (gLatchShow ? 4 : 0) | (gLkMy ? 8 : 0));
+	b[n++] = (u8)*bk; b[n++] = (u8)banks; { int bp = (int)(gBPM * 10 + 0.5f); b[n++] = (u8)bp; b[n++] = (u8)(bp >> 8); }
+	int kn = m - *bk * 4; if (kn > 4) kn = 4; if (kn < 0) kn = 0; b[n++] = (u8)kn;
+	lkPutS(b, &n, ti); lkPutS(b, &n, su); lkPutS(b, &n, gPatchName); lkPutS(b, &n, gChord ? CHORD_NAMES[gChord] : "OFF");
+	{ LkIt pk = lkPicked(sel); lkName(&pk, nm, sizeof nm); if (pk.p && !gMixOn) { int pg = lkPageOf(pk.p); if (pg > 0) { char t2[24], sn[16]; snprintf(t2, sizeof t2, "%s", nm); snprintf(sn, sizeof sn, "%s", SUB_NAMES[pg]); sn[strcspn(sn, "+")] = 0; snprintf(nm, sizeof nm, "%.9s %s", sn, t2); } } lkPutS(b, &n, nm); }
+	for (int k = 0; k < kn; k++) {
+		LkIt* it = &L[*bk * 4 + k]; lkName(it, nm, sizeof nm);
+		if (it->mix >= 0) {
+			int bo = mixBoost(it->mix); float t = ampFad(*mixLvl(it->mix), bo), db = fadDb(t, bo);
+			if (db <= -99) snprintf(v, sizeof v, "OFF"); else snprintf(v, sizeof v, "%+.1f DB", (double)db);
+			lkPutS(b, &n, nm); lkPutS(b, &n, v); b[n++] = (u8)(t * 255 + 0.5f); b[n++] = 0;
+		} else if (it->p) {
+			paramFmt(it->p, v, sizeof v); lkPutS(b, &n, nm); lkPutS(b, &n, v);
+			b[n++] = (u8)(lkPos(it->p) * 255 + 0.5f); b[n++] = it->p->type == PT_E ? 1 : 0;
+		} else { lkPutS(b, &n, "---"); lkPutS(b, &n, "ASSIGN ME"); b[n++] = 0; b[n++] = 2; }
+	}
+	int cur = gLkStI;
+	if (n == gLkStN && !memcmp(gLkSt[cur], b, n) && !gLkHello) return;
+	gLkHello = 0; int nx = cur ^ 1; memcpy(gLkSt[nx], b, n); __sync_synchronize(); gLkStN = n; gLkStI = nx; gLkStSeq++;
+}
+static void lkMixStep(int i, int d) {
+	int bo = mixBoost(i); float t = ampFad(*mixLvl(i), bo) + d * 0.01f, u = dbFad(0, bo); t = t < 0 ? 0 : t > 1 ? 1 : t; if (fabsf(t - u) < 0.006f) t = u;
+	*mixLvl(i) = t == u ? 1 : fadAmp(t, bo); if (i >= 4 && i < 8) tapeVol(i - 4); if (i == 3 || i == 8) gEdited = 1; if (i < 3) gSeqSaveDue = 1;
+}
+// the ops, on the main loop. Returns a knob's setting (and its step) for the D-pad's edit path; the rest happens here.
+// *view: L / R steps for the caller; *play, *rec, *chord, *latch_, *panic: presses
+static Param* lkTick(const int* sel, int* dir, int* fast, int* view, int* play, int* rec, int* chord, int* latch_, int* panic) {
+	static int vprev = -999; LkIt L[24]; const char *ti, *su; int m;
+	lkAsgLoad();
+	while (gLkQR != gLkQW) {
+		gLkUsed = osGetTime(); u32 r = gLkQR, q = gLkQ[r]; __sync_synchronize(); gLkQR = (r + 1) % LKQN;
+		int op = q >> 16 & 255, a = q >> 8 & 255, b = (s8)(q & 255);
+		switch (op) {
+		case 1: gLkHello = 1; break;
+		case 2: if (a < 4) gLkPend[a] += b; break;
+		case 3: {   // BANK: past the last on FILT / FX, on into the next sub-page (ENV 1, ENV 2 ...; MOD, EQ, SPACE ...)
+			for (int k = 0; k < 4; k++) gLkPend[k] = 0; gLkHello = 1;
+			if (gLkMy) { gLkMyBank += b > 0 ? 1 : -1; break; }
+			LkIt L2[24]; const char *t2, *s2; int m2 = lkList(L2, 24, &t2, &s2), banks = (m2 + 3) / 4, sec = gPnl && gCurPage != 0 ? pnlSec() : -1;
+			int nb = gLkBank + (b > 0 ? 1 : -1);
+			if (sec >= 1 && (nb >= banks || nb < 0)) {
+				int ns = sec == 1 ? 4 : 5; gPnlSub[sec] = ((sec == 1 ? gPnlSub[1] & 3 : gPnlSub[2] % 5) + (nb < 0 ? ns - 1 : 1)) % ns;
+				gLkBankSet = nb < 0 ? 99 : 0; gLkRedraw = 1;
+				{ const PnlSub* S = pnlCur(NULL); char m3[40]; snprintf(m3, sizeof m3, "%s: %s", sec == 1 ? "FILT" : "FX", S->tab); say(m3); }
+			} else gLkBank = nb < 0 ? 0 : nb;
+			break; }
+		case 4: *view += b > 0 ? 1 : -1; break;
+		case 5: { Param* pp = pnlFind("PATCH", 0); if (pp && !*dir) { *dir = b > 0 ? 1 : -1; *fast = 0; return pp; } break; }
+		case 6: (*play)++; break; case 7: (*rec)++; break; case 8: (*chord)++; break; case 9: (*latch_)++; break; case 10: (*panic)++; break;
+		case 11: if (a < 4) {
+			int slot = gLkMyBank * 4 + a; if (slot >= LKMY) break;
+			if (b == 1) { gLkAsg[slot][0] = 0; say("KNOB CLEARED"); }
+			else { LkIt pk = lkPicked(sel); char m2[40];
+				if (pk.mix >= 0) snprintf(gLkAsg[slot], sizeof gLkAsg[slot], "MIX:%d", pk.mix);
+				else if (pk.p) snprintf(gLkAsg[slot], sizeof gLkAsg[slot], "%d:%s", lkPageOf(pk.p), pk.p->name);
+				else { say("PICK A SETTING FIRST"); break; }
+				lkName(&pk, m2 + 20, 20); snprintf(m2, 20, "K%d", a + 1); { char o[48]; snprintf(o, sizeof o, "%s = %s", m2, m2 + 20); say(o); } }
+			lkAsgSave(); gLkHello = 1; } break;
+		case 12: gLkMy = b == 2 ? !gLkMy : b == 1; for (int k = 0; k < 4; k++) gLkPend[k] = 0; gLkHello = 1; say(gLkMy ? "MY KNOBS" : "KNOBS FOLLOW THE PAGE"); break;
+		}
+	}
+	m = lkList(L, 24, &ti, &su);
+	if (!gLkMy) { int vk = gMixOn ? -2 : gPads ? -1000 - gCurPage : gCurPage * 64 + (m > 0 && L[0].p ? (int)(L[0].p - &PAGES[0][0]) & 63 : 0); if (vk != vprev) { vprev = vk; gLkBank = gLkBankSet >= 0 ? gLkBankSet : 0; gLkBankSet = -1; for (int k = 0; k < 4; k++) gLkPend[k] = 0; } }
+	{ int* bp = gLkMy ? &gLkMyBank : &gLkBank, bs = (m + 3) / 4; if (*bp >= bs) *bp = bs > 0 ? bs - 1 : 0; if (*bp < 0) *bp = 0; }
+	int bk = gLkMy ? gLkMyBank : gLkBank;
+	for (int k = 0; k < 4; k++) if (gLkPend[k]) {
+		int d = gLkPend[k] > 0 ? 1 : -1, i = bk * 4 + k; gLkPend[k] -= d;
+		if (i >= m) { gLkPend[k] = 0; continue; }
+		if (L[i].mix >= 0) { lkMixStep(L[i].mix, d); continue; }
+		if (L[i].p && !*dir) { *dir = d; *fast = abs(gLkPend[k]) >= 2; return L[i].p; }
+		if (!L[i].p) gLkPend[k] = 0;
+	}
+	return NULL;
 }
 // ---- CHIP > FX: the second sound chip's parts (sub, chip square, drums and kits, chip effects) skip the speakers and
 // go to its two capture units instead; DSP channels 19 / 20 replay that capture through a filter and the master
@@ -9924,7 +10084,16 @@ static void netMain(void* arg) {
 			if (k <= 0) break;
 			idle = 0;
 			if (!gNetPeer[0] || strcmp(gNetPeer, "FM-1 LINK")) snprintf(gNetPeer, sizeof(gNetPeer), "FM-1 LINK");
-			if (k >= 3 && pk[0] == 'S' && pk[1] == 'L' && pk[2] == 1) timedParse(pk, k); else midiParse(pk, k, &rawRun);
+			if (k >= 3 && pk[0] == 'S' && pk[1] == 'L') { gLkIp = from.sin_addr.s_addr; gLkSeen = osGetTime(); }
+			if (k >= 3 && pk[0] == 'S' && pk[1] == 'L' && pk[2] == 1) timedParse(pk, k); else if (k >= 3 && pk[0] == 'S' && pk[1] == 'L' && pk[2] == 2) lkParse(pk, k); else midiParse(pk, k, &rawRun);
+		}
+		if (ub >= 0 && lkLinked() && gLkStN > 0) {   // SYRUP LINK: the state to the FM-1, when it changes and once a second
+			static u32 lkSent = 0; static u64 lkT = 0;
+			if (gLkStSeq != lkSent || osGetTime() - lkT > 1000) {
+				lkSent = gLkStSeq; lkT = osGetTime(); int i = gLkStI, n = gLkStN;
+				struct sockaddr_in b; memset(&b, 0, sizeof(b)); b.sin_family = AF_INET; b.sin_port = htons(5009); b.sin_addr.s_addr = gLkIp;
+				sendto(ub, gLkSt[i], n, 0, (struct sockaddr*)&b, sizeof(b)); idle = 0;
+			}
 		}
 		if (ub >= 0 && osGetTime() - beaconT > 2000) {   // "I'm here": lets an FM-1 LINK find this 2DS without typing an address
 			beaconT = osGetTime();
@@ -13345,6 +13514,17 @@ int main(void) {
 		gBeat++; WHERE("INPUT");
 		hidScanInput();
 		u32 kDown = hidKeysDown(), kHeld = hidKeysHeld();
+		Param* lkP = NULL; int lkDir = 0, lkFast = 0, lkPanic = 0;   // SYRUP LINK: the FM-1's knobs and buttons, this frame
+		{ int vw = 0, pl = 0, rc = 0, ch = 0, la = 0, pa = 0;
+		  lkP = lkTick(sel, &lkDir, &lkFast, &vw, &pl, &rc, &ch, &la, &pa);
+		  if (vw) kDown |= vw > 0 ? KEY_R : KEY_L;   // VIEW: as L / R
+		  if (gLkRedraw) { gLkRedraw = 0; topDirty = botDirty = 1; }
+		  if (pl) { transportToggle(); topDirty = botDirty = 1; }
+		  if (rc) { liveRecToggle(); topDirty = botDirty = 1; }
+		  if (ch) { gChord = (gChord + 1) % NCHORD; say(gChord ? CHORD_NAMES[gChord] : "CHORD OFF"); topDirty = botDirty = 1; }
+		  if (la) { latch = !latch; gLatchShow = latch; say(latch ? "LATCH ON" : "LATCH OFF"); if (!latch) { allOff(); curKey = -1; gHeldN = 0; gArpN = 0; gArpOnN = 0; } topDirty = botDirty = 1; }
+		  if (pa) lkPanic = 1;   // PANIC (below)
+		  static int lkF = 0; if ((lkLinked() || (gLkUsed && osGetTime() - gLkUsed < 10000)) && ++lkF >= 2) { lkF = 0; lkBuild(sel); } }   // (nothing to do with no FM-1 around)
 		{   // C-STICK UP / DOWN: the list on the left of the top screen (PRESETS: the browser, SEQ: ROLL CHORD, DRUMS: the BEATS)
 			static int rep = 0; static u64 nextT = 0; int list = (page == 0 || (gCtl && (page == 7 || page == 11))) && !gStartMenu && !helpOn;   // (DEVICE: the C-stick is the knob everywhere else)
 			gCsList = 0;
@@ -13379,7 +13559,7 @@ int main(void) {
 			if (kDown & KEY_A) lsPick(gLsCur); else if (kDown & KEY_B) gLs = 0;
 			kDown &= ~(KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT | KEY_A | KEY_B); topDirty = topAgain = botDirty = botAgain = 1;
 		}
-		int startAct = -1;
+		int startAct = -1; if (lkPanic) startAct = 2;
 		if (gStartMenu) {   // the menu has the buttons; the touch screen keeps playing
 			WHERE("MENU KEYS");
 			if (kDown & KEY_DUP) { gStartSel = (gStartSel + NSTART - 1) % NSTART; topDirty = 1; }
@@ -13777,8 +13957,9 @@ int main(void) {
 		}
 		if (dir && PAGES[page][sel[page]].p == &gTheme) { dir = 0; gThemePick = !gThemePick; botDirty = 1; }   // THEME: < or > opens the picker
 		Param* pnlP = gPnlReq; gPnlReq = NULL;   // a PANEL slider / choice: through the same path as the D-pad
+		if (!dir && !pnlP && lkP) { dir = lkDir; fast = lkFast; } else lkP = NULL;   // an FM-1 knob (SYRUP LINK)
 		if (dir || pnlP) {
-			Param* p = pnlP ? pnlP : devPnl && gPnlHotP ? (Param*)gPnlHotP : &PAGES[page][sel[page]]; if (pnlP) dir = 0;   // (DEVICE sliders: left / right and the C-stick turn the picked one)
+			Param* p = pnlP ? pnlP : lkP ? lkP : devPnl && gPnlHotP ? (Param*)gPnlHotP : &PAGES[page][sel[page]]; if (pnlP) dir = 0;   // (DEVICE sliders: left / right and the C-stick turn the picked one)
 			if ((p->dirty & (D_LOOPTAB | D_MICTAB | D_CAMTAB | D_DLWT | D_UPDATE)) && dir > 0 && !fast) {
 				if (p->dirty & D_UPDATE) upStart();
 				else if ((p->dirty & D_DLWT) && !strcmp(p->name, "NET > TABLE")) netTabStart();
