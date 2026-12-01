@@ -39,22 +39,32 @@ New to Syrup? Start with the quick help: [docs/HOW-TO-USE.md](docs/HOW-TO-USE.md
 
 ## Controls
 
+The default layout (HARDWARE > CONTROLS: DEVICE). The bottom screen is the panel and the top screen is the display.
+
 | Input | Action |
 |---|---|
-| X / Y | Next / previous page |
-| L / R | Octave down / up |
-| D-pad up / down | Pick a parameter |
+| X | Play / stop (sequencer and drums together) |
+| Y | Record (with a count-in) |
+| A | Chord: steps through the chord types. On the piano roll / drum grid: place a note (hold: its editor) |
+| B | Latch. On the piano roll / drum grid: remove a note (hold a drum: its sound) |
+| D-pad up / down | Pick a setting on the top screen |
 | D-pad left / right | Change it (hold to repeat) |
-| Circle pad | Edits the selected value (HARDWARE > CIRCLE PAD switches it to pitch bend + mod, page values or macros) |
-| SELECT (tap) | Play / stop (sequencer and drums together) |
+| L / R | Step through the top screen's tabs and their pages, then PADS and MIX |
+| Circle pad | Drives the XY pad (default). SELECT + UP changes what it does: XY spring, data entry, bend + mod, page values, macros. On the piano roll / drum grid it moves the cursor |
+| C-stick (New 3DS) | Turns the slider that's picked |
+| ZR / ZL (New 3DS) | Play / stop, record |
+| Tap a tab again | A list of everything in that tab |
+| SELECT (tap) | Play / stop |
 | SELECT + B | Record |
 | SELECT + circle pad | Quick select: up = any page, left / right = the page's main lists, down = REC / PLAY / TAPE |
 | SELECT + L / R | Undo / redo |
-| SELECT + D-pad down | Panic |
-| START | Menu: sessions, patches, browser, panic, help, theme, MIDI learn, link phone, quit |
-| A / B | Chord mode / latch |
+| SELECT + D-pad left / right | This part's own pages (on the piano roll with a note picked: nudge it) |
+| SELECT + D-pad down | Panic: all notes off |
+| START | Menu: save / load / new session, save patch, browser, help, theme, MIDI learn, link phone, get Syrup (QR code), panic, quit |
 | Touch keyboard | Play (lower on a key = louder, slide to glide) |
-| XY pad | Wavetable position and cutoff (the corner button changes what it controls) |
+| XY pad | Wavetable position and cutoff (the corner button changes what it controls, including patch morph) |
+
+The older layout (X / Y pages, L / R octaves) is still there: HARDWARE > CONTROLS: CLASSIC. Every control is in [docs/REFERENCE.md](docs/REFERENCE.md#controls).
 
 The web version takes a computer keyboard, a game controller or a MIDI keyboard.
 
