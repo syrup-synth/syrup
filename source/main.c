@@ -114,6 +114,7 @@ static u8 gDrAcc[10][DSTEP]; static float gDrAccAmt = 0.6f; static int gAccMode 
 static float gPadMorph = 0.25f;   // PADS: sliding glides to the next chord over this long (0 = retrigger)
 static int gStrumScale = 0; static const char* STRN_NAMES[2] = {"CHORD", "SCALE"};   // PADS strum strip: the chord's notes, or the scale's
 static int gRollScale = 2; static const char* RSC_NAMES[3] = {"OFF", "SHOW", "FOLD"};
+static int gScaleKeys = 0; static const char* SCKEY_NAMES[2] = {"PIANO", "DEGREES"};   // SCALE on: the keyboard as a piano with the notes out of key ghosted (and silent), or a pad per scale degree
 static int gTapeDrums = 1, gTapeThruWas = -1;   // TAPE DRUMS (see tapeRecGo)
 static int gRollChord = 0;   // ROLL CHORD: a tap on the piano roll writes this chord (OFF = one note), picked on the top screen
 static int gSelHeld = 0;   // SELECT is down (SELECT + stylus erases in the roll)
@@ -4547,7 +4548,7 @@ static Param P_PRESET[] = {
 static Param P_PLAY[] = {
 	// most-reached first: tempo and the transport, then the arp, the key, then the details
 	PE("ROLL CHORD", &gRollChord, NCHORD, CHORD_NAMES, 0), PI_("BPM", &gBPM, 40, 240, 0), {"TAP TEMPO", PT_E, &gSaveSlot, 0, 0, 1, PRESS_RIGHT, "", D_DLWT}, PF("SWING", &gSwing, 0, 0.5f, 0.02f, "%", 0), PE("ARP", &gArp, NARPM, ARP_NAMES, D_SEQ),
-	PE("ARP RATE", &gArpRate, 6, RATE_NAMES, 0), PE("SEQ RATE", &gSeqRate, 3, SEQRATE_NAMES, 0), PE("SEQ KEYS", &gSeqKeys, 2, SEQKEYS_NAMES, 0), PF("PAD MORPH", &gPadMorph, 0, 1, 0.05f, "S", 0), PE("PAD BASS SOUND", &gPadBassSub, 4, BASSSND_NAMES, 0), PE("ROLL SCALE", &gRollScale, 3, RSC_NAMES, 0), PE("STRUM NOTES", &gStrumScale, 2, STRN_NAMES, 0), PE("STRUM VOICES", &gStrumVox, 4, STRUMVOX_NAMES, 0), PE("ROOT", &gRoot, 12, NOTE_NAMES, D_SCALE), PE("SCALE", &gScale, NSCALES, SCALE_NAMES, D_SCALE),
+	PE("ARP RATE", &gArpRate, 6, RATE_NAMES, 0), PE("SEQ RATE", &gSeqRate, 3, SEQRATE_NAMES, 0), PE("SEQ KEYS", &gSeqKeys, 2, SEQKEYS_NAMES, 0), PF("PAD MORPH", &gPadMorph, 0, 1, 0.05f, "S", 0), PE("PAD BASS SOUND", &gPadBassSub, 4, BASSSND_NAMES, 0), PE("ROLL SCALE", &gRollScale, 3, RSC_NAMES, 0), PE("STRUM NOTES", &gStrumScale, 2, STRN_NAMES, 0), PE("STRUM VOICES", &gStrumVox, 4, STRUMVOX_NAMES, 0), PE("ROOT", &gRoot, 12, NOTE_NAMES, D_SCALE), PE("SCALE", &gScale, NSCALES, SCALE_NAMES, D_SCALE), PE("SCALE KEYS", &gScaleKeys, 2, SCKEY_NAMES, 0),
 	PF("SEQ GATE", &gSeqGate, 0.1f, 1, 0.05f, "%", 0), PI_("ARP OCTAVES", &gArpOct, 1, 4, 0), PF("ARP GATE", &gArpGate, 0.1f, 1, 0.05f, "%", 0), PF("ARP STRUM", &gArpStrum, 0, 150, 5, "MS", 0),
 	PE("RIFF CHORDS", &gRiffChords, 2, RIFFC_NAMES, 0), PE("WT ARP", &gWtArp, 5, WTARP_NAMES, 0), PI_("WT STEPS", &gWtArpSteps, 2, 16, 0), PF("WT DEPTH", &gWtArpDepth, 0, 1, 0.05f, "%", 0), PE("WT ARP OSC", &gWtArpOsc, 3, WTARPOSC_NAMES, 0),
 	PE("STRUM DIR", &gArpStrumDir, NSTRD, STRUMDIR_NAMES, 0), PE("REC QUANT", &gRecQ, 4, RQ_NAMES, 0), PE("PREROLL", &gPreroll, 4, PRE_NAMES, 0), PE("SONG END", &gSongLoop, 2, SONGEND_NAMES, 0), PE("CLICK", &gClick, 4, CLICK_NAMES, 0), PF("CLICK LEVEL", &gClickLevel, 0, 1, 0.05f, "%", 0), PI_("TAPE ALIGN", &gTapeAlign, -50, 50, 0), PE("TAPE DRUMS", &gTapeDrums, 2, ONOFF, 0),
@@ -5215,7 +5216,7 @@ static const char* paramHelp(const char* n) {
 		{"FX", "ECHO, SPACE OR REVERB"}, {"ECHO TIME", "DELAY TIME"}, {"ECHO FDBK", "NUMBER OF REPEATS"}, {"OUTPUT", "STEREO OR VIRTUAL SURROUND"},
 		{"SURROUND", "SURROUND DEPTH"}, {"TILT CENTER", "PRESS > TO RE-CENTRE THE TILT"}, {"REV SIZE", "REVERB ROOM SIZE"},
 		{"REV DAMP", "DARKER REVERB TAIL"}, {"FX MIX", "HOW MUCH EFFECT"}, {"DRIVE", "DISTORTION TYPE"}, {"DRIVE AMT", "HOW MUCH DISTORTION"},
-		{"MASTER", "OUTPUT VOLUME"}, {"ROOT", "KEY OF THE SCALE"}, {"SCALE", "LOCK THE KEYS TO A SCALE"}, {"ARP", "ARPEGGIATOR PATTERN"},
+		{"MASTER", "OUTPUT VOLUME"}, {"ROOT", "KEY OF THE SCALE"}, {"SCALE", "LOCK THE KEYS TO A SCALE"}, {"SCALE KEYS", "PIANO: OUT-OF-KEY NOTES GREYED + SILENT  DEGREES: A PAD A NOTE"}, {"ARP", "ARPEGGIATOR PATTERN"},
 		{"ARP RATE", "ARPEGGIATOR SPEED"}, {"ARP OCTAVES", "OCTAVES THE ARP CLIMBS"}, {"ARP GATE", "ARP NOTE LENGTH"}, {"ARP STRUM", "CHORD ARP: TIME BETWEEN STRINGS"}, {"RIFF CHORDS", "RIFF: FOLLOW THE CHORD PART, OR THE KEY ONLY"}, {"WT ARP", "EACH ARP STEP JUMPS TO THE NEXT WT POSITION"}, {"WT STEPS", "HOW MANY TABLE POSITIONS THE ARP WALKS"}, {"WT DEPTH", "HOW MUCH OF THE TABLE THE STEPS COVER"}, {"WT ARP OSC", "WHICH OSCILLATOR'S TABLE STEPS"}, {"STRUM DIR", "DOWN, UP, OR BOTH LIKE A GUITAR"}, {"BPM", "TEMPO"},
 		{"SEQ GATE", "STEP NOTE LENGTH"}, {"SEQ KEYS", "KEYS PLAY ALONG OR TRANSPOSE"}, {"PAD MORPH", "PADS: SLIDE GLIDES TO THE NEXT CHORD (0 = RETRIGGER)"}, {"PAD BASS SOUND", "PADS BASS: WHOLE PATCH, SUB OSC, OSC A OR OSC B ALONE"}, {"ROLL SCALE", "PIANO ROLL: SHOW THE SCALE, OR ONLY ITS NOTES"}, {"STRUM NOTES", "PADS STRUM STRIP: CHORD TONES OR THE SCALE"}, {"STRUM VOICES", "STRINGS RINGING AT ONCE (NEVER STEALS THE CHORD)"},
 		{"SWING", "SHUFFLE FEEL"},
@@ -5679,7 +5680,20 @@ static int keyAt(int x, int y, int base) {
 	static const int WN[7] = {0, 2, 4, 5, 7, 9, 11};
 	static const int BL[7] = {1, 1, 0, 1, 1, 1, 0};
 	float ww = KB_WW;
-	if (gScale) { int i = (int)(x / ww); if (i > NKEYS - 1) i = NKEYS - 1; if (i < 0) i = 0; gKeyDeg = i; return scaleNote(base + gRoot, i); }
+	if (gScale && gScaleKeys == 1) { int i = (int)(x / ww); if (i > NKEYS - 1) i = NKEYS - 1; if (i < 0) i = 0; gKeyDeg = i; return scaleNote(base + gRoot, i); }
+	if (gScale) {   // SCALE KEYS: PIANO. The piano's own keys; one out of key is greyed out and plays nothing
+		int n = -1;
+		if (y < KB_Y + BLK_H + 2)
+			for (int i = 0; i < NKEYS && n < 0; i++) {
+				if (!BL[i % 7]) continue;
+				int bx = (int)((i + 1) * ww - ww * 0.3f);
+				if (x >= bx - BLK_GRACE && x < bx + (int)(ww * 0.6f) + BLK_GRACE) { n = base + (i / 7) * 12 + WN[i % 7] + 1; if (!inScale(n) && x >= bx && x < bx + (int)(ww * 0.6f)) return -1; if (!inScale(n)) n = -1; }   // (a ghosted black key's grace edge falls through to the white key under it)
+			}
+		if (n < 0) { int i = (int)(x / ww); if (i > NKEYS - 1) i = NKEYS - 1; if (i < 0) i = 0; n = base + (i / 7) * 12 + WN[i % 7]; }
+		if (!inScale(n)) return -1;
+		int d = 0, lo = base + gRoot; while (scaleNote(lo, d) > n && d > -40) d--; while (scaleNote(lo, d) < n && d < 40) d++;
+		gKeyDeg = d; return n;   // (its scale degree: the diatonic chords build on it)
+	}
 	if (y < KB_Y + BLK_H + 2)
 		for (int i = 0; i < NKEYS; i++) {
 			if (!BL[i % 7]) continue;
@@ -8044,16 +8058,18 @@ static void drawMiniKeys(int base, const u8* on) {   // 3 octaves under the slid
 	int y = PNL_KB_Y, h = 240 - y; float ww = KB_WW;
 	rect(0, y - 2, 320, h + 2, PC_BG); rect(0, y - 1, 320, 1, PC_LINE);
 	for (int i = 0; i < NKEYS; i++) {
-		int n = gScale ? scaleNote(base + gRoot, i) : base + (i / 7) * 12 + WN[i % 7], x = (int)(i * ww), lit = n < 128 && on[n];
+		int deg = gScale && gScaleKeys == 1, n = deg ? scaleNote(base + gRoot, i) : base + (i / 7) * 12 + WN[i % 7], x = (int)(i * ww), lit = n < 128 && on[n];
+		if (gScale && !deg && !inScale(n) && !lit) { rrect(x + 1, y + 1, (int)ww - 1, h - 2, 2, RGB3(TH->keyLine)); rrect(x + 2, y + 2, (int)ww - 3, h - 4, 2, (TH->keyW[0] + 2 * TH->bg[0]) / 3, (TH->keyW[1] + 2 * TH->bg[1]) / 3, (TH->keyW[2] + 2 * TH->bg[2]) / 3); continue; }
 		if (lit) rrect(x + 1, y + 1, (int)ww - 1, h - 2, 2, A[0], A[1], A[2]); else { rrect(x + 1, y + 1, (int)ww - 1, h - 2, 2, RGB3(TH->keyLine)); rrect(x + 2, y + 2, (int)ww - 3, h - 4, 2, RGB3(TH->keyW)); }   // (outlined: the dark-key themes)
-		if (gScale && i % scaleLen() == 0 && !lit) rect(x + 2, 240 - 6, (int)ww - 3, 3, A[0], A[1], A[2]);
+		if (gScale && (deg ? i % scaleLen() == 0 : ((n - gRoot) % 12 + 12) % 12 == 0) && !lit) rect(x + 2, 240 - 6, (int)ww - 3, 3, A[0], A[1], A[2]);
 	}
-	if (!gScale) for (int i = 0; i < NKEYS; i++) {
+	if (!gScale || gScaleKeys == 0) for (int i = 0; i < NKEYS; i++) {
 		if (i % 7 == 2 || i % 7 == 6) continue;
 		int n = base + (i / 7) * 12 + WN[i % 7] + 1, bx = (int)((i + 1) * ww - ww * 0.3f), lit = n < 128 && on[n];
+		if (gScale && !inScale(n) && !lit) { rrect(bx, y + 1, (int)(ww * 0.6f), BLK_H, 2, (TH->keyB[0] + TH->bg[0]) / 2, (TH->keyB[1] + TH->bg[1]) / 2, (TH->keyB[2] + TH->bg[2]) / 2); continue; }
 		if (lit) rrect(bx, y + 1, (int)(ww * 0.6f), BLK_H, 2, A[0] * 4 / 5, A[1] * 4 / 5, A[2] * 4 / 5); else rrect(bx, y + 1, (int)(ww * 0.6f), BLK_H, 2, RGB3(TH->keyB));
 	}
-	char c[6]; snprintf(c, sizeof(c), "C%d", base / 12 - 1); if (!gScale) text(3, 240 - 10, c, 1, RGB3(TH->dim));
+	char c[6]; snprintf(c, sizeof(c), "C%d", base / 12 - 1); if (!gScale || gScaleKeys == 0) text(3, 240 - 10, c, 1, RGB3(TH->dim));
 }
 static void drawPanelTabs(void) {   // the section chips, quieter: names on a dark bar, the one you're in underlined
 	static const char* T[NCHIP] = {"OSC", "FILT", "MOD", "VOICE", "FX", "SEQ", "PADS", "MIX"};
@@ -8109,7 +8125,7 @@ static void drawBottomMain(int base, const u8* on, int helpOn, int latch) {
 		}
 		return;
 	}
-	if (gScale) {   // scale mode: 14 pads, one per scale degree
+	if (gScale && gScaleKeys == 1) {   // scale mode, DEGREES: 14 pads, one per scale degree
 		int n = scaleLen();
 		for (int i = 0; i < 14; i++) {
 			int note = scaleNote(base + gRoot, i), x = X0 + (int)(i * ww), root = i % n == 0;
@@ -8123,20 +8139,26 @@ static void drawBottomMain(int base, const u8* on, int helpOn, int latch) {
 		char c[24]; snprintf(c, sizeof(c), "%s %s", NOTE_NAMES[gRoot], SCALE_NAMES[gScale]); text(X0 + 4, KB_Y + 5, c, 1, VAL);
 		return;
 	}
+	int ghost = gScale != 0;   // SCALE KEYS: PIANO. Out of key: greyed out (and silent); the root marked
+	u8 gW[3], gB[3]; for (int k = 0; k < 3; k++) { gW[k] = (u8)((TH->keyW[k] * 2 + TH->kbBg[k] * 3) / 5); gB[k] = (u8)((TH->keyW[k] * 2 + TH->kbBg[k] * 5) / 7); }   // (both washed toward the background: a black one goes grey, not blacker)
 	for (int i = 0; i < 14; i++) {
 		int n = base + (i / 7) * 12 + WN[i % 7], x = X0 + (int)(i * ww); u8 c[3];
+		if (ghost && !inScale(n) && !on[n]) { rect(x + 1, KB_Y + 2, (int)ww - 2, 240 - KB_Y - 4, gW[0], gW[1], gW[2]); continue; }
 		if (on[n]) { keyColor(TH->keyW, TH->keyOn, 0.45f + 0.55f * gNoteVel[n], c); rect(x + 1, KB_Y + 2, (int)ww - 2, 240 - KB_Y - 4, c[0], c[1], c[2]); }   // harder = brighter
 		else if (gKeyFade[n] > 0) { keyColor(TH->keyW, TH->keyOn, gKeyFade[n] * 0.6f, c); rect(x + 1, KB_Y + 2, (int)ww - 2, 240 - KB_Y - 4, c[0], c[1], c[2]); if (TH->ega) outline(x + 1, KB_Y + 2, (int)ww - 2, 240 - KB_Y - 4, RGB3(TH->keyLine)); }
 		else { rect(x + 1, KB_Y + 2, (int)ww - 2, 240 - KB_Y - 4, RGB3(TH->keyW)); if (TH->ega) outline(x + 1, KB_Y + 2, (int)ww - 2, 240 - KB_Y - 4, RGB3(TH->keyLine)); }
+		if (ghost && ((n - gRoot) % 12 + 12) % 12 == 0 && !on[n]) rect(x + 3, 240 - 8, (int)ww - 6, 3, RGB3(TH->val));   // the root
 	}
 	for (int i = 0; i < 14; i++) {
 		if (!BL[i % 7]) continue;
 		int n = base + (i / 7) * 12 + WN[i % 7] + 1, bx = X0 + (int)((i + 1) * ww - ww * 0.3f);
 		u8 c[3];
+		if (ghost && !inScale(n) && !on[n]) { rect(bx, KB_Y + 2, (int)(ww * 0.6f), BLK_H, gB[0], gB[1], gB[2]); continue; }
 		if (on[n]) { keyColor(TH->keyB, TH->keyOnB, 0.45f + 0.55f * gNoteVel[n], c); rect(bx, KB_Y + 2, (int)(ww * 0.6f), BLK_H, c[0], c[1], c[2]); }
 		else if (gKeyFade[n] > 0) { keyColor(TH->keyB, TH->keyOnB, gKeyFade[n] * 0.6f, c); rect(bx, KB_Y + 2, (int)(ww * 0.6f), BLK_H, c[0], c[1], c[2]); }
 		else { rect(bx, KB_Y + 2, (int)(ww * 0.6f), BLK_H, RGB3(TH->keyB)); if (TH->ega) outline(bx, KB_Y + 2, (int)(ww * 0.6f), BLK_H, RGB3(TH->keyLine)); }
 	}
+	if (ghost) { char sc[24]; snprintf(sc, sizeof(sc), "%s %s", NOTE_NAMES[gRoot], SCALE_NAMES[gScale]); int w = (int)strlen(sc) * 8; rect(320 - w - 6, 240 - 13, w + 4, 11, RGB3(TH->kbBg)); text(320 - w - 4, 240 - 12, sc, 1, RGB3(TH->val)); }
 	char c[8]; snprintf(c, sizeof(c), "C%d", base / 12 - 1);
 	if (on[base] || !TH->ega) text(X0 + 3, 228, c, 1, TH->ega ? 0 : 120, TH->ega ? 0 : 90, TH->ega ? 0 : 50); else text(X0 + 3, 228, c, 1, RGB3(TH->keyLine));
 }
