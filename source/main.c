@@ -2117,6 +2117,9 @@ static volatile u32 gKickT = 1u << 30;   // samples since the last kick hit (wri
 static volatile u32 gKickSeq = 0;        // atomic trigger from drumHit (Core 0 -> auxMaster)
 static volatile u32 gBeatSyncSeq = 0;    // atomic beat sync from drumTick (Core 0 -> auxMaster)
 static volatile float gBeatSyncVal = 0;
+static int gPumpRel = 1; static const char* PUMPREL_NAMES[3] = {"SHORT", "MED", "LONG"}; static const float PUMPREL_K[3] = {2.6f, 1.6f, 0.9f};   // PUMP REL: how fast it comes back (MED was the only one)
+static volatile u16 gScKey = 1;   // SIDECHAIN KEYS: which drum rows duck the synth under PUMP RATE KICK (a bit per row; the kick to start)
+static float gDjFilt = 0, gDjRes = 0.25f;   // DJ FILTER: one knob, left of centre low-pass, right high-pass (the synth bus; the drums too with CHIP > FX)
 static const char* BITS_NAMES[6] = {"OFF", "12 BIT", "10 BIT", "8 BIT", "6 BIT", "4 BIT"};
 static int masterActive(void) { return gMasterFX && busActive(); }
 
@@ -2416,6 +2419,11 @@ static void auxMaster(void* data, int n, void* samples[4]) {
 		dOrbBl = (orbit * gB1 * gl1 - orbBl) * invN;
 		dOrbBr = (orbit * gB1 * gr1 - orbBr) * invN;
 	}
+	static float djSm = 0, gDjS[2][2]; djSm += (gDjFilt - djSm) * 0.35f; if (fabsf(djSm - gDjFilt) < 0.002f) djSm = gDjFilt;
+	float djA = fabsf(djSm); int djOn = djA > 0.004f && !dry, djHP = djSm > 0;
+	float djHz = djHP ? 25 * powf(2, djA * 9.0f) : 11000 * powf(2, -djA * 8.6f), djF = 2 * sinf(3.14159f * djHz / (2.0f * DSPRATE)), djQ = 2 - gDjRes * 1.8f, djW = djA < 0.1f ? djA * 10 : 1;
+	if (djF > 1.3f) djF = 1.3f;
+	if (!djOn) { gDjS[0][0] = gDjS[0][1] = gDjS[1][0] = gDjS[1][1] = 0; }
 	for (int s = 0; s < n; s++) {
 		if (L[s] | R[s]) seen = 1;
 		float x[2] = {L[s] / 32768.0f, R[s] / 32768.0f};
@@ -2609,10 +2617,18 @@ static void auxMaster(void* data, int n, void* samples[4]) {
 		if (spkOn) {   // SPEAKER EQ: one-pole high-pass ~120 Hz and low-pass ~12 kHz for the console's small speaker
 			for (int c = 0; c < 2; c++) { gSpkHp[c] += (x[c] - gSpkHp[c]) * 0.0228f; float h = x[c] - gSpkHp[c]; gSpkLp[c] += (h - gSpkLp[c]) * 0.9f; x[c] = gSpkLp[c]; }
 		}
+		// DJ FILTER: a 2x state-variable filter, faded in over the first tenth of the knob so leaving centre doesn't jump
+		if (djOn) for (int c = 0; c < 2; c++) {
+			float in = x[c], lo = gDjS[c][0], bp = gDjS[c][1], hp = 0;
+			for (int o = 0; o < 2; o++) { lo += djF * bp; hp = in - lo - djQ * bp; bp += djF * hp; }
+			if (bp > 4) bp = 4; else if (bp < -4) bp = -4;
+			gDjS[c][0] = lo; gDjS[c][1] = bp;
+			x[c] = in + djW * ((djHP ? hp : lo) - in);
+		}
 		// sidechain pump: duck on each beat, recover through it
 		if (pump > 0.001f && !dry) {
 			float ph;
-			if (pumpRateIdx == 3) { ph = (gKickT + s) * beatInc * 1.6f; if (ph > 1.0f) ph = 1.0f; }   // KICK: from the last kick, recovering over ~a quarter at this tempo
+			if (pumpRateIdx == 3) { ph = (gKickT + s) * beatInc * PUMPREL_K[gPumpRel % 3]; if (ph > 1.0f) ph = 1.0f; }   // KICK: from the last kick, recovering over ~a quarter at this tempo
 			else { ph = (gBeatPh + s * beatInc) * pumpRate; ph -= (int)ph; if (ph < 0.0f) ph += 1.0f; }
 			float r = ph < 0.45f ? ph * (1.0f / 0.45f) : 1.0f; r = r * r * (3.0f - 2.0f * r);
 			float g = 1.0f - pump * (1.0f - r);
@@ -3027,6 +3043,7 @@ static const char* RQ_NAMES[4] = {"16TH", "8TH", "OFF (NUDGE)", "32ND"}; static 
 static int gRecQ = 0, gTapRec = 0, gTapNote = -1;
 // SHAKE QUANT (PERC KIT's shaker): OFF plays as you shake; 16TH / 8TH holds the hit for the next step while the
 // sequencer or the drums are running (with nothing running it plays at once)
+static int gShakeAct = 0; static float gShakeSens = 0.5f; static const char* SHACT_NAMES[3] = {"OFF", "HIT + REC", "MUTATE"};   // SHAKE on the DRUMS: a shake plays (and records) the picked row, or mutates the beat
 static int gShakeQ = 1; static volatile float gShakePend = 0; static const char* SHQ_NAMES[3] = {"OFF", "16TH", "8TH"};
 static float gLockCut = 0, gLockRes = 0, gLockPan = 0, gStepGate = 0.6f, gFireOff = 0;   // the playing step's locks
 static s8 gStepPan[NPAT][NSTEP];   // per-step stereo pan (-100..+100, ULM ROLL PAN slider; keeps sizeof(Step) unchanged)
@@ -4593,7 +4610,7 @@ static Param P_MASTER[] = {
 	PF("EQ LOW", &gEqLow, -12, 12, 0.5f, "DB", 0), PF("EQ MID", &gEqMid, -12, 12, 0.5f, "DB", 0), PF("EQ HIGH", &gEqHigh, -12, 12, 0.5f, "DB", 0),
 	PE("DELAY TYPE", &gDlyType, NDLYT, DLYT_NAMES, D_DLYT), PF("DELAY MIX", &gDlyMix, 0, 1, 0.02f, "%", 0), PE("DELAY SYNC", &gDlySync, NDSYNC, DSYNC_NAMES, 0), PF("TAPE WOW", &gDlyWow, 0, 1, 0.02f, "%", 0), PF("TAPE SAT", &gDlySat, 0, 1, 0.02f, "%", 0),
 	PF("REVERB MIX", &gRevMix, 0, 1, 0.02f, "%", 0), PE("REVERB TYPE", &gRevType, NREVT, REVT_NAMES, 0), PE("SHIMMER", &gShimmer, 2, ONOFF2, 0), PE("FREEZE", &gFreeze, 2, ONOFF2, 0),
-	PF("OTT", &gOtt, 0, 1, 0.02f, "%", 0), PF("PUMP", &gPump, 0, 1, 0.02f, "%", 0), PE("PUMP RATE", &gPumpRate, 4, PUMP_NAMES, 0),
+	PF("OTT", &gOtt, 0, 1, 0.02f, "%", 0), PF("PUMP", &gPump, 0, 1, 0.02f, "%", 0), PE("PUMP RATE", &gPumpRate, 4, PUMP_NAMES, 0), PE("PUMP REL", &gPumpRel, 3, PUMPREL_NAMES, 0), PF("DJ FILTER", &gDjFilt, -1, 1, 0.02f, "%", 0), PF("DJ RES", &gDjRes, 0, 1, 0.02f, "%", 0),
 	PE("LOFI BITS", &gLofiBits, 6, BITS_NAMES, 0), PF("LOFI RATE", &gLofiRate, 0, 1, 0.02f, "%", 0),
 	PF("3D ORBIT", &gOrbit, 0, 1, 0.02f, "%", 0), PF("ORBIT RATE", &gOrbitRate, 0, 2, 0.02f, "HZ", 0),
 	PE("CONTROLS", &gCtl, 2, CTL_NAMES, D_THEME), PE("SAFE MODE", &gSafeOpt, 2, ONOFF, 0), PE("GPU VISUALS", &gGpuFx, 2, ONOFF, 0), PE("CIRCLE PAD", &gStickMode, NSM, STICK_NAMES, 0), PE("NEW 3DS CONTROLS", &gN3, 2, ONOFF, 0), PE("XY GLIDE", &gXyGlide, 4, XYG_NAMES, 0), PE("SPEAKER EQ", &gSpkEq, 3, SPK_NAMES, 0), PE("FX ON CORE 2", &gFxCore2, 2, ONOFF2, 0), PE("LAYERS", &gSoftMode, 2, SOFTMODE_NAMES, 0), PE("DSP GRIT", &gQGrit, 3, GRIT_NAMES, 0), PF("FILTER SCREAM", &gQScream, 0, 1, 0.02f, "%", 0), PF("MIX OVERDRIVE", &gQMixDrive, 0, 1, 0.02f, "%", 0),
@@ -4602,7 +4619,7 @@ static float gDrMutAmt = 0.25f; static int gMutFlash = 0;   // MUTATE: how much 
 static Param P_DRUMS[] = {
 	// (patterns, BEAT, MIC TAP, tune, chance and euclid live on the DRUMS grid now: its buttons, hold a step, hold a name)
 	PE("BEAT", &gBeatSel, NBEAT_, BEAT_NAMES_, 0), PE("DRUMS", &gDrums, 2, ONOFF2, D_DRUMS), PE("KIT", &gKit, NKIT, KIT_NAMES, D_DRUMS), PE("KIT FOLDER", &gKitDir, 1, gKitDirP, 0), {"MIC > PAD", PT_E, &gSaveSlot, 0, 0, 1, PRESS_RIGHT, "", D_DLWT}, PF("DRUM LEVEL", &gDrumLevel, 0, 1, 0.05f, "%", 0), PF("ACCENT", &gDrAccAmt, 0, 1, 0.05f, "%", 0),
-	PI_("BPM", &gBPM, 40, 240, 0), PF("SWING", &gSwing, 0, 0.5f, 0.02f, "%", 0), PE("MUTE", &gDrumMute, 8, DMUTE_NAMES, 0), PE("DRUM POLY", &gDrumPoly, 2, ONOFF, 0), PF("MUTATE", &gDrMutAmt, 0.05f, 1, 0.05f, "%", 0),
+	PI_("BPM", &gBPM, 40, 240, 0), PF("SWING", &gSwing, 0, 0.5f, 0.02f, "%", 0), PE("MUTE", &gDrumMute, 8, DMUTE_NAMES, 0), PE("DRUM POLY", &gDrumPoly, 2, ONOFF, 0), PF("MUTATE", &gDrMutAmt, 0.05f, 1, 0.05f, "%", 0), PE("SHAKE", &gShakeAct, 3, SHACT_NAMES, 0), PF("SHAKE SENS", &gShakeSens, 0, 1, 0.05f, "%", 0),
 	PF("CHIP ECHO", &gCsEcho, 0, 1, 0.02f, "%", 0), PE("ECHO TIME", &gCsEchoT, 4, CSECHO_T_NAMES, 0), PF("ECHO REPEATS", &gCsEchoFb, 0, 0.85f, 0.03f, "%", 0), PI_("ECHO PITCH", &gCsEchoPitch, -12, 12, 0), PF("ECHO WOW", &gEchoWow, 0, 1, 0.05f, "%", 0),
 	PE("CHIP > FX", &gThru, 2, ONOFF2, 0), PF("CHIP CUTOFF", &gThruCut, 0, 1, 0.02f, "%", 0), PF("CHIP RES", &gThruRes, 0, 1, 0.02f, "%", 0),
 	PEND};
@@ -5236,7 +5253,7 @@ static const char* paramHelp(const char* n) {
 		{"DELAY MIX", "TAPE DELAY AMOUNT (ADDS TO FX ECHO)"}, {"DELAY SYNC", "DELAY TIME LOCKED TO THE BPM"}, {"TAPE WOW", "TAPE PITCH WOBBLE"},
 		{"TAPE SAT", "TAPE SATURATION ON REPEATS"}, {"REVERB MIX", "REVERB AMOUNT (ADDS TO FX REVERB)"}, {"SHIMMER", "OCTAVE-UP REVERB TAIL"},
 		{"FREEZE", "HOLD THE REVERB FOREVER"}, {"OTT", "MULTIBAND UP+DOWN COMPRESSION"}, {"PUMP", "SIDECHAIN DUCKING ON THE BEAT"},
-		{"PUMP RATE", "HOW OFTEN IT PUMPS; KICK = SIDECHAIN FROM THE DRUMS"}, {"LOFI BITS", "BIT CRUSH THE WHOLE SOUND"}, {"LOFI RATE", "SAMPLE RATE REDUCTION"},
+		{"PUMP RATE", "HOW OFTEN IT PUMPS; KICK = SIDECHAIN FROM THE DRUMS"}, {"PUMP REL", "KICK PUMP: HOW FAST THE SOUND COMES BACK"}, {"SHAKE", "DRUMS PAGE: A SHAKE HITS THE PICKED ROW (RECORDS WITH REC) OR MUTATES"}, {"SHAKE SENS", "HOW HARD A SHAKE HAS TO BE"}, {"DJ FILTER", "ONE KNOB: LEFT CUTS THE TOP, RIGHT CUTS THE BOTTOM"}, {"DJ RES", "DJ FILTER RESONANCE"}, {"LOFI BITS", "BIT CRUSH THE WHOLE SOUND"}, {"LOFI RATE", "SAMPLE RATE REDUCTION"},
 		{"DRUMS", "DRUM PART ON / OFF: IT PLAYS WITH PLAY"}, {"KIT", "DRUM SOUNDS"}, {"ACCENT", "HOW MUCH LOUDER ACC STEPS HIT"}, {"KICK", "KICK PATTERN"}, {"SNARE", "SNARE PATTERN"}, {"HAT", "HI-HAT PATTERN"},
 		{"DRUM LEVEL", "DRUM VOLUME"}, {"KICK TUNE", "KICK PITCH, LIVE, IN SEMITONES"}, {"SNARE TUNE", "SNARE, CLAP, RIM PITCH"}, {"HAT TUNE", "HATS + CRASH PITCH"}, {"KICK CHANCE", "HOW OFTEN EACH KICK PLAYS"}, {"SNARE CHANCE", "HOW OFTEN EACH SNARE PLAYS"}, {"HAT CHANCE", "HOW OFTEN EACH HAT PLAYS: LOWER = LOOSER"}, {"MUTE", "SILENCE ROWS, KEEP THE PATTERN"}, {"DRUM POLY", "REPEATED HITS RING OVER EACH OTHER"}, {"MUTATE", "HOW MUCH THE MUT BUTTON CHANGES THE BEAT"}, {"GET WAVETABLES", "PRESS > TO DOWNLOAD THE SYRUP PACK (WI-FI)"}, {"UPDATE SYRUP", "PRESS > TO INSTALL THE NEWEST BUILD (WI-FI)"}, {"NET > TABLE", "PRESS >: RANDOM WEB PAGE BYTES -> WAVETABLE"}, {"GRAINS", "LOOP: PLAY THE SOURCE  KEYS: GRAIN OSCILLATOR"}, {"GRAIN SOURCE", "LOOP RECORDING, OSC A TABLE OR LAST SECOND OF MIC"}, {"CAM WAVE", "LIVE CAMERA TABLE, OR RECORD AN 8 S VIDEO TABLE"}, {"WT SCAN", "SWEEPS OSC A WT POS (1X = TABLE IN 8 S)"}, {"WI-FI MIDI", "PHONE REMOTE, NETWORK MIDI 5004, FM-1 LINK 5008"}, {"NET BUFFER", "FM-1 LINK TIMING: HIGHER = STEADIER, LOWER = SOONER"}, {"SYNTH CH IN", "MIDI CHANNEL THE KEYS PLAY FROM (ALL = ANY FREE ONE)"}, {"SYNTH CH OUT", "KEYS, SEQUENCER, ARP NOTES SENT ON THIS CHANNEL"}, {"CHORD CH IN", "MIDI CHANNEL THAT PLAYS THE CHORD PART"}, {"CHORD CH OUT", "THE CHORD PART'S NOTES SENT ON THIS CHANNEL"}, {"BASS CH IN", "MIDI CHANNEL THAT PLAYS THE BASS PART"}, {"BASS CH OUT", "BASS LINE NOTES SENT ON THIS CHANNEL"}, {"DRUMS CH IN", "GENERAL MIDI DRUM NOTES (36 KICK, 38 SNARE...)"}, {"DRUMS CH OUT", "EVERY DRUM HIT SENT AS A GM NOTE"}, {"CONTROLS", "DEVICE: DPAD=LIST X PLAY Y REC A CHORD B LATCH"}, {"SAFE MODE", "ON: AFTER A CRASH, THE NEXT START RUNS PLAIN"}, {"BEAT LIGHT", "SCREENS FLASH ON ARP / SEQ STEPS"}, {"TAPE ALIGN", "MS: + PULLS NEW TAKES EARLIER, - LATER"}, {"CLICK", "METRONOME: COUNT-IN / RECORDING / ALWAYS (NEVER ON TAPE)"}, {"CLICK LEVEL", "METRONOME VOLUME"}, {"SEQ RATE", "A STEP IS A 16TH, A 32ND OR AN 8TH"}, {"REC QUANT", "16TH, 8TH, 32ND, OR OFF (KEEPS YOUR TIMING)"}, {"FX ON CORE 2", "MASTER EFFECTS ON THE SECOND CPU CORE (+5 MS)"}, {"LAYERS", "SOFT: A NOTE'S UNISON ON ONE CHANNEL (MANY MORE NOTES)"}, {"DSP GRIT", "DSP INTERPOLATION: LINEAR = DULLER, RAW = ALIASED CRUNCH"}, {"FILTER SCREAM", "LOW PASS RINGS BY ITSELF (NEEDS MASTER FX ON)"}, {"MIX OVERDRIVE", "DSP CHANNELS PAST FULL, CLIPPED AT 16 BITS"}, {"ECHO PITCH", "CHIP ECHO REPLAYED FASTER / SLOWER: REPEATS SHIFT"}, {"EUCLID STEPS", "LENGTH OF EUCLID ROWS: UNDER 16 = POLYRHYTHM"}, {"KICK HITS", "HITS SPREAD EVENLY - SETS KICK TO EUCLID"}, {"KICK ROTATE", "SHIFTS THE KICK EUCLID PATTERN"}, {"SNARE HITS", "HITS SPREAD EVENLY - SETS SNARE TO EUCLID"}, {"SNARE ROTATE", "SHIFTS THE SNARE EUCLID PATTERN"}, {"HAT HITS", "HITS SPREAD EVENLY - SETS HAT TO EUCLID"}, {"HAT ROTATE", "SHIFTS THE HAT EUCLID PATTERN"},
 		{"TRAILS", "VISUALIZER LEAVES TRAILS"}, {"PARTICLES", "VISUALIZER: SPARKS ON NOTES AND BEATS"}, {"SCANLINES", "CRT SCANLINES ON THE TOP SCREEN"},
@@ -7750,7 +7767,7 @@ static const PnlSub PNL_FX[5] = {
 	{"MOD", 10, {"MOD FX"}, {"MOD RATE", "MOD DEPTH", "MOD MIX", "FX COLOR", "CHORUS"}},
 	{"EQ", 10, {"SPEAKER EQ"}, {"EQ LOW", "EQ MID", "EQ HIGH", "3D ORBIT", "ORBIT RATE"}},
 	{"SPACE", 10, {"REVERB TYPE", "DELAY TYPE", "DELAY SYNC"}, {"REVERB MIX", "REV SIZE", "REV DAMP", "DELAY MIX", "TAPE WOW", "TAPE SAT", "FX MIX"}},
-	{"OTT", 10, {"PUMP RATE", "SHIMMER", "FREEZE"}, {"OTT", "PUMP", "MASTER"}}};
+	{"OTT", 10, {"PUMP RATE", "PUMP REL", "SHIMMER", "FREEZE"}, {"OTT", "PUMP", "DJ FILTER", "DJ RES", "MASTER"}}};
 static int gPnlSub[3] = {0, 0, 3};   // FILT / FX: the sub-page (OSC's is its page; gPnlSub[0] on SUB+NOISE: 1 FM, 2 ENV)
 static Param* gPnlReq = NULL; static float gPnlReqT = 0; static int gPnlReqDir = 0, gPnlReqV = -1;   // ReqV: an exact value (a list pick)   // a slider / choice asks the main loop
 static int gPnlSubDrag = -1, gPnlSubTo = -1, gPnlSubX0 = 0;   // FX: a block of the chain being dragged
@@ -7833,7 +7850,7 @@ static const char* pnlShort(const char* n) {   // a slider's name in 4 letters
 }
 // LIST: a choice opens every option at once; tap one (or D-pad + A, B closes)
 #define LS_MAX 64
-enum { LS_PARAM, LS_COND, LS_RATE, LS_LEN, LS_EUCL, LS_BARS, LS_SESS, LS_NEWS };
+enum { LS_PARAM, LS_COND, LS_RATE, LS_LEN, LS_EUCL, LS_BARS, LS_SESS, LS_NEWS, LS_DIR };
 static int gSessWant = -1, gSessDue = 0, gSessClear = 0; static void sessDue(int w) { gSessDue = w; } static int gLsSess[LS_MAX];   // LOAD SESSION: the one picked (0 = the EXAMPLE); the list's slots
 static int gLs = 0, gLsN, gLsCur, gLsTop, gLsKind; static Param* gLsP; static char gLsTitle[24]; static char gLsNm[LS_MAX][14];
 static void lsOpenParam(Param* p); static void lsOpenBars(void);
@@ -7857,7 +7874,7 @@ static void pnlFmt(const Param* p, char* v, int len) {   // a value in 5 letters
 static const char* pnlChName(const char* n) {
 	static const char* L[][2] = {{"FILTER", "TYPE"}, {"FILTER 2", "F2"}, {"OUT FILTER", "OUT"}, {"REVERB TYPE", "REV"}, {"DELAY TYPE", "DLY"}, {"DELAY SYNC", "SYNC"},
 		{"SUB SHAPE", "SUB"}, {"NOISE TYPE", "NOISE"}, {"CHIP WIDTH", "CHIP"}, {"LOFI BITS", "BITS"}, {"DSP GRIT", "GRIT"}, {"MASTER FX", "FX"}, {"MOD FX", "TYPE"},
-		{"SPEAKER EQ", "SPKR"}, {"PUMP RATE", "PUMP"}, {"SHIMMER", "SHIM"}, {"FREEZE", "FRZ"}};
+		{"SPEAKER EQ", "SPKR"}, {"PUMP RATE", "PUMP"}, {"PUMP REL", "REL"}, {"DJ FILTER", "DJ"}, {"DJ RES", "DJRES"}, {"SHIMMER", "SHIM"}, {"FREEZE", "FRZ"}};
 	for (unsigned i = 0; i < sizeof(L) / sizeof(L[0]); i++) if (!strcmp(L[i][0], n)) return L[i][1];
 	return n;
 }
@@ -12648,6 +12665,19 @@ static const char* DRATE_NAMES[NDRATE] = {"X1", "1/2", "X2", "3/4", "3/2", "1/4"
 static const float DRATE[NDRATE] = {1, 0.5f, 2, 0.75f, 1.5f, 0.25f, 0.125f};
 static s8 gDrTn[10][DSTEP]; static float gDrStepTune = 0; static int gDrSolo = -1, gDgEditMode = 0;   // per-step TUNE (semitones), the row SOLO'd in the SOUND editor, EDIT mode (taps open the editors)
 static u8 gDrRat[10][DSTEP], gDrCond[10][DSTEP], gDrRate[10], gDrLen[10] = {16, 16, 16, 16, 16, 16, 16, 16, 16, 16};
+#define NDDIR 5
+static u8 gDrDir[10], gDrSwg[10];   // each row's PLAY ORDER and its own SWING (0-5: 0-50%), on top of the transport's
+static const char* DDIR_NAMES[NDDIR] = {"FORWARD", "REVERSE", "PING-PONG", "RANDOM", "STUTTER"};
+static int drumDirIdx(int r, long long n, int L, int* cyc) {   // tick n of a row -> the step it plays
+	int d = gDrDir[r] % NDDIR; if (L < 1) L = 1;
+	switch (d) {
+	case 1: *cyc = (int)(n / L); return L - 1 - (int)(n % L);
+	case 2: { if (L < 2) { *cyc = (int)n; return 0; } int P = 2 * L - 2, q = (int)(n % P); *cyc = (int)(n / P); return q < L ? q : P - q; }
+	case 3: *cyc = (int)(n / L); return rand() % L;
+	case 4: *cyc = (int)(n / (2 * L)); return (int)((n / 2) % L);   // each step twice
+	default: *cyc = (int)(n / L); return (int)(n % L);
+	}
+}
 typedef struct { s8 tune, penv; u8 pdec, decay, tone, drive, level, pan; } DVoice;   // tune / penv semitones; pdec ms/2; decay, level %; tone, pan 100 = centre
 static const DVoice DV_DEF = {0, 0, 20, 100, 100, 0, 100, 100};
 static DVoice gDV[10] = {{0, 0, 20, 100, 100, 0, 100, 100}, {0, 0, 20, 100, 100, 0, 100, 100}, {0, 0, 20, 100, 100, 0, 100, 100}, {0, 0, 20, 100, 100, 0, 100, 100}, {0, 0, 20, 100, 100, 0, 100, 100},
@@ -13031,7 +13061,7 @@ static void drumHit(int d, float vel) {   // from the audio thread (voice lock h
 	static const int DCH[NDRUM] = {0, 1, 2, 2, 3, 1, 4, 4, 5, 6};   // open hat chokes the closed hat (same channel), rim cuts the snare
 	static const int PCH[NDRUM] = {0, 1, 2, 3, 4, 5, 6, 6, 5, 1};   // PERC: each shaker on its own channel; the drums share
 	int perc = gKit == 4, ch = perc ? PCH[d] : DCH[d];
-	if (d == 0 && !perc && vel > 0.05f) { __atomic_store_n(&gKickT, 0u, __ATOMIC_RELEASE); __atomic_add_fetch(&gKickSeq, 1, __ATOMIC_RELEASE); }   // PUMP RATE KICK: immediate + atomic handoff to auxMaster
+	if (d >= 0 && d < 16 && (gScKey >> d & 1) && !perc && vel > 0.05f) { __atomic_store_n(&gKickT, 0u, __ATOMIC_RELEASE); __atomic_add_fetch(&gKickSeq, 1, __ATOMIC_RELEASE); }   // PUMP RATE KICK (the rows set as SIDECHAIN KEYS, the kick to start): immediate + atomic handoff to auxMaster
 	int c = gDrumCh[ch]; if (c < 0) c = gDrumCh[ch % 3];
 	if (c < 0 || !gDrumSmp[d]) return;
 	// No clicks: a drum is never cut off mid-sound. Each channel slot has a partner channel borrowed from the free ones; a
@@ -13122,10 +13152,11 @@ static void drumTick(float dt) {   // audio thread: 16th-note clock, follows the
 	for (int r = 0; r < 10; r++) {
 		if (r < 3 && *DPAT[r] == EU_IDX[r]) { gDrIdx[r] = -1; continue; }
 		double rp = pos16 * DRATE[gDrRate[r]]; long long n = (long long)(rp + 1e-6);
+		if (gDrSwg[r] && (n & 1) && rp - (double)n < gDrSwg[r] * 0.1) n--;   // the row's SWING: its off-steps land late
 		int L = gDrLen[r] < 1 ? 16 : gDrLen[r];
 		if (ratLeft[r] > 0 && rp >= ratNext[r]) { ratLeft[r]--; ratNext[r] += ratStep[r]; gDrStepTune = ratTn[r]; if (r < 3) rowHit(r, ratVel[r]); else drumHit(r, ratVel[r]); gDrStepTune = 0; any = 1; }
 		if (n == last[r]) continue;
-		last[r] = n; int i = (int)(n % L), cyc = (int)(n / L); gDrIdx[r] = i; ratLeft[r] = 0;
+		last[r] = n; int cyc, i = drumDirIdx(r, n, L, &cyc); gDrIdx[r] = i; ratLeft[r] = 0;
 		int v = r < 3 ? gMyDrum[r][i] : gDrumX[r - 3][i]; if (!v) continue;
 		if (gDrSolo >= 0 && r != gDrSolo) continue;   // SOLO (the SOUND editor): only that row
 		int c = gDrCond[r][i], ok = c ? condTest(c, cyc, &pre[r], pre[r ? r - 1 : 9]) : 1;
@@ -13259,12 +13290,14 @@ static int gMyDrumLoaded = 0;
 #define DRM2 0x324D5244   // "DRM2": ratchets, conditions, rates, lengths, drum voices after the grid
 #define DRM3 0x334D5244   // "DRM3": 64-step rows
 #define DRM4 0x344D5244   // "DRM4": ACCENT per hit
+#define DRX1 0x31585244   // "DRX1" after DRM4's rows: each row's PLAY ORDER, SWING, and the SIDECHAIN KEYS (files before it stop at TUNE)
 static void myDrumSave(void) {
 	if (!gMyDrumLoaded) return; FILE* f = safeOpen("sdmc:/3ds/syrup/mydrums.bin"); if (!f) return;
-	u32 m = DRM4;
+	u32 m = DRM4, mx = DRX1; u16 sk = gScKey;
 	safeClose(f, "sdmc:/3ds/syrup/mydrums.bin", fwrite(&m, 4, 1, f) == 1 && fwrite(gMyDrum, sizeof(gMyDrum), 1, f) == 1 && fwrite(gDrumX, sizeof(gDrumX), 1, f) == 1
 		&& fwrite(gDrRat, sizeof(gDrRat), 1, f) == 1 && fwrite(gDrCond, sizeof(gDrCond), 1, f) == 1 && fwrite(gDrRate, sizeof(gDrRate), 1, f) == 1
-		&& fwrite(gDrLen, sizeof(gDrLen), 1, f) == 1 && fwrite(gDV, sizeof(gDV), 1, f) == 1 && fwrite(gDrAcc, sizeof(gDrAcc), 1, f) == 1 && fwrite(gDrTn, sizeof(gDrTn), 1, f) == 1);
+		&& fwrite(gDrLen, sizeof(gDrLen), 1, f) == 1 && fwrite(gDV, sizeof(gDV), 1, f) == 1 && fwrite(gDrAcc, sizeof(gDrAcc), 1, f) == 1 && fwrite(gDrTn, sizeof(gDrTn), 1, f) == 1
+		&& fwrite(&mx, 4, 1, f) == 1 && fwrite(gDrDir, sizeof(gDrDir), 1, f) == 1 && fwrite(gDrSwg, sizeof(gDrSwg), 1, f) == 1 && fwrite(&sk, 2, 1, f) == 1);
 }
 static void drumPaste(int r, int v, int undo);
 static void drumFix(void) {
@@ -13278,7 +13311,10 @@ static void myDrumLoad(void) { if (gMyDrumLoaded) return; gMyDrumLoaded = 1; FIL
 	if (fread(&m, 4, 1, f) == 1 && (m == DRM3 || m == DRM4)) {   // 64-step rows
 		if (!(fread(gMyDrum, sizeof(gMyDrum), 1, f) == 1 && fread(gDrumX, sizeof(gDrumX), 1, f) == 1 && fread(gDrRat, sizeof(gDrRat), 1, f) == 1 && fread(gDrCond, sizeof(gDrCond), 1, f) == 1
 			&& fread(gDrRate, sizeof(gDrRate), 1, f) == 1 && fread(gDrLen, sizeof(gDrLen), 1, f) == 1 && fread(gDV, sizeof(gDV), 1, f) == 1)) { memset(gMyDrum, 0, sizeof(gMyDrum)); memset(gDrumX, 0, sizeof(gDrumX)); }
-		if (m == DRM4) { if (fread(gDrAcc, sizeof(gDrAcc), 1, f) != 1) memset(gDrAcc, 0, sizeof(gDrAcc)); if (fread(gDrTn, sizeof(gDrTn), 1, f) != 1) memset(gDrTn, 0, sizeof(gDrTn)); }
+		if (m == DRM4) { if (fread(gDrAcc, sizeof(gDrAcc), 1, f) != 1) memset(gDrAcc, 0, sizeof(gDrAcc)); if (fread(gDrTn, sizeof(gDrTn), 1, f) != 1) memset(gDrTn, 0, sizeof(gDrTn));
+			u32 mx = 0; u16 sk = 1; memset(gDrDir, 0, sizeof(gDrDir)); memset(gDrSwg, 0, sizeof(gDrSwg));
+			if (fread(&mx, 4, 1, f) == 1 && mx == DRX1 && fread(gDrDir, sizeof(gDrDir), 1, f) == 1 && fread(gDrSwg, sizeof(gDrSwg), 1, f) == 1 && fread(&sk, 2, 1, f) == 1) gScKey = sk & 0x3FF;
+			for (int r = 0; r < 10; r++) { if (gDrDir[r] >= NDDIR) gDrDir[r] = 0; if (gDrSwg[r] > 5) gDrSwg[r] = 0; } }
 		else { u8 col[DSTEP]; memset(gDrAcc, 0, sizeof(gDrAcc)); if (fread(col, sizeof(col), 1, f) == 1) for (int i = 0; i < DSTEP; i++) if (col[i]) for (int r = 0; r < 10; r++) gDrAcc[r][i] = 1; }   // a column accent: every hit in it
 	} else {   // before pages: 16-step rows, into page 1
 		fseek(f, 0, SEEK_SET);
@@ -13440,7 +13476,8 @@ static void dvFmt(int k, int x, char* o, int n) {
 #define DE_Y (DG_TOP + 2)
 #define DSE_T (DE_Y + 34)
 #define DSV_T (DE_Y + 34)
-#define DSV_B (DE_Y + 122)
+#define DSV_B (DE_Y + 122 - gDgShift)   // (in the SEQ page the bars give up 16 px so the PLAY ORDER row still fits)
+#define DR_Y (DE_Y + 22 + 8 * DV_RH + 2 - gDgShift)   // RATE / LEN, then EUCL / ROT, then ORDER / SWG / DICE / SC
 #define DSE_B (DE_Y + 160)
 static void drawDgEd(void) {
 	rectP(0, DG_TOP - 2, 320, 240 - DG_TOP + 2, TH->bg); rectP(0, DG_TOP - 2, 320, 1, TH->line);
@@ -13465,16 +13502,22 @@ static void drawDgEd(void) {
 		snprintf(t, sizeof(t), "%s SOUND", kitPadName(DG_DRUM[r])); text(6, DE_Y + 4, t, 1, RGB3(TH->val));
 		rectP(196, DE_Y, 58, 16, TH->tab); text(205, DE_Y + 4, "RESET", 1, RGB3(TH->tabTxt));
 		{ int so = gDrSolo == r; rectP(140, DE_Y, 52, 16, so ? TH->keyOn : TH->tab); text(150, DE_Y + 4, "SOLO", 1, RGB3(so ? TH->ink : TH->tabTxt)); }   // SOLO: only this row plays
-		if (curShown()) { int f = gDgSelF % 12, yr = DE_Y + 22 + 8 * DV_RH + 1;
-			if (f >= 8) outline(f & 1 ? 162 : 2, f < 10 ? yr : yr + 20, f & 1 ? 154 : 156, 18, RGB3(TH->keyOn)); }
+		if (curShown()) { int f = gDgSelF % 16, yr = DR_Y - 1;
+			if (f >= 8 && f < 12) outline(f & 1 ? 162 : 2, f < 10 ? yr : yr + 20, f & 1 ? 154 : 156, 18, RGB3(TH->keyOn));
+			else if (f >= 12) { static const short OX[4] = {2, 194, 242, 290}, OW[4] = {148, 46, 46, 28}; outline(OX[f - 12], yr + 40, OW[f - 12], 18, RGB3(TH->keyOn)); } }
 		for (int k = 0; k < 8; k++) {   // wide vertical bars, the value on each
 			int x = dvGet(&gDV[r], k), cx = 4 + k * 39 + 19; char b[12];
 			int z = DV_MIN[k] < 0 ? 0 : k == 4 || k == 7 ? 100 : DV_MIN[k];   // fill from the centre / zero
 			dvFmt(k, x, b, sizeof(b)); if (strlen(b) > 4) b[4] = 0;
 			vfader(cx, DSV_T, DSV_B, 33, (x - DV_MIN[k]) / (float)(DV_MAX[k] - DV_MIN[k]), (z - DV_MIN[k]) / (float)(DV_MAX[k] - DV_MIN[k]), TH->val, 0, b);
-			const char* nm = DV_NAMES[k]; text(cx - (int)strlen(nm) * 4, DSV_B + 3, nm, 1, RGB3(curShown() && gDgSelF % 12 == k ? TH->keyOn : TH->txt));
+			const char* nm = DV_NAMES[k]; text(cx - (int)strlen(nm) * 4, DSV_B + 3, nm, 1, RGB3(curShown() && gDgSelF % 16 == k ? TH->keyOn : TH->txt));
 		}
-		int y = DE_Y + 22 + 8 * DV_RH + 2;
+		int y = DR_Y;
+		{ int y3 = y + 40; char sw[8]; snprintf(sw, sizeof(sw), gDrSwg[r] ? "%d%%" : "OFF", gDrSwg[r] * 10); const char* dn = DDIR_NAMES[gDrDir[r] % NDDIR]; int sc = gScKey >> r & 1;   // PLAY ORDER, the row's SWING, DICE, SIDECHAIN KEY
+		  text(6, y3 + 4, "ORDR", 1, RGB3(TH->txt)); rectP(50, y3, 98, 16, TH->tab); text(92 - (int)strlen(dn) * 4, y3 + 4, dn, 1, RGB3(gDrDir[r] ? TH->warn : TH->val)); downTri(140, y3 + 6, TH->tabTxt);
+		  text(160, y3 + 4, "SWG", 1, RGB3(TH->txt)); rectP(196, y3, 42, 16, TH->tab); text(217 - (int)strlen(sw) * 4, y3 + 4, sw, 1, RGB3(gDrSwg[r] ? TH->warn : TH->val));
+		  rectP(244, y3, 44, 16, TH->tab); text(250, y3 + 4, "DICE", 1, RGB3(TH->tabTxt));
+		  rectP(292, y3, 26, 16, sc ? TH->keyOn : TH->tab); text(297, y3 + 4, "SC", 1, RGB3(sc ? TH->ink : TH->tabTxt)); }
 		{ int L = gDrLen[r] < 1 ? 16 : gDrLen[r], n = 0; for (int i = 0; i < L; i++) if (drumCellOn(r, i)) n++; char e[8]; snprintf(e, sizeof(e), "%d", n);   // EUCLID: that many hits, spread evenly
 		  int y2 = y + 20; text(6, y2 + 4, "EUCL", 1, RGB3(TH->txt)); rectP(50, y2, 98, 16, TH->tab); text(92 - (int)strlen(e) * 4, y2 + 4, e, 1, RGB3(TH->val)); downTri(136, y2 + 6, TH->tabTxt);
 		  text(166, y2 + 4, "ROT", 1, RGB3(TH->txt)); rectP(198, y2, 24, 16, TH->tab); text(206, y2 + 4, "<", 1, RGB3(TH->tabTxt)); rectP(264, y2, 24, 16, TH->tab); text(272, y2 + 4, ">", 1, RGB3(TH->tabTxt)); }
@@ -13484,7 +13527,7 @@ static void drawDgEd(void) {
 		{ rectP(292, y, 26, 36, TH->warn); text(293, y + 14, "HIT", 1, RGB3(TH->ink)); }   // the pad: hear this drum as it's set
 	}
 }
-static void drumRowToMine(int r); static void drumNudge(int r, int d); static void lsOpenDrum(int kind);
+static void drumRowToMine(int r); static void drumNudge(int r, int d); static void lsOpenDrum(int kind); static void drumDice(int r);
 static void drumNudge(int r, int d) {   // NUDGE: the step being edited one step earlier / later (swaps with what's there)
 	int i = gDgEdI, L = gDrLen[r] < 1 ? 16 : gDrLen[r], j = ((i + d) % L + L) % L; if (j == i) return;
 	drumGridMark(); myDrumLoad(); drumRowToMine(r);
@@ -13518,10 +13561,18 @@ static int dgEdTouch(int x, int y, int press) {   // 1 = redraw
 		static u64 armT = 0; static int armR = -1; u64 t = osGetTime();
 		if (armR != r || t - armT > 2000 || t - armT < 200) { armR = r; armT = t; say("RESET THIS DRUM'S SOUND? TAP RESET AGAIN"); return 1; }
 		armR = -1; gDV[r] = DV_DEF; gDrumWant = gKit + 100; gDvPlay = r + 1; gDrumSaveDue = 1; say("DRUM SOUND RESET"); return 1; }
-	{ int yp = DE_Y + 22 + 8 * DV_RH + 2; if (press && x >= 290 && y >= yp - 2 && y < yp + 38) { gDvPlay = r + 1; gDvPadT = osGetTime(); return 1; } }   // HIT: play it
+	{ int yp = DR_Y; if (press && x >= 290 && y >= yp - 2 && y < yp + 38) { gDvPlay = r + 1; gDvPadT = osGetTime(); return 1; } }   // HIT: play it
 	if (press && y >= DSV_T - 14 && y < DSV_B + 12 && x >= 4 && x < 4 + 8 * 39) gDgDrag = (x - 4) / 39;
 	if (gDgDrag >= 0 && gDgDrag < 8) { int v = DV_MIN[gDgDrag] + (int)lroundf(vfaderT(y, DSV_T, DSV_B) * (DV_MAX[gDgDrag] - DV_MIN[gDgDrag])); dvSet(&gDV[r], gDgDrag, v); gDrumSaveDue = 1; return 1; }
-	int y2 = DE_Y + 22 + 8 * DV_RH + 2;
+	int y2 = DR_Y;
+	if (press && y >= y2 + 38 && y < y2 + 58) {   // PLAY ORDER / SWING / DICE / SIDECHAIN KEY
+		if (x >= 50 && x < 152) lsOpenDrum(LS_DIR);
+		else if (x >= 194 && x < 240) { gDrSwg[r] = (u8)((gDrSwg[r] + 1) % 6); gDrumSaveDue = 1; char m[32]; snprintf(m, sizeof(m), gDrSwg[r] ? "ROW SWING %d%%" : "ROW SWING OFF", gDrSwg[r] * 10); say(m); }
+		else if (x >= 242 && x < 290) { drumDice(r); say("DICE: A NEW PATTERN, AS MANY HITS (SELECT+L UNDOES)"); }
+		else if (x >= 290) { gScKey ^= (u16)(1 << r); gDrumSaveDue = 1; say(gScKey >> r & 1 ? "SIDECHAIN KEY: THIS ROW DUCKS THE SYNTH (PUMP RATE KICK)" : "SIDECHAIN KEY OFF FOR THIS ROW"); }
+		else return 0;
+		return 1;
+	}
 	if (press && y >= y2 + 20 && y < y2 + 36) {   // EUCLID < > / ROTATE < >
 		if (x >= 50 && x < 148) lsOpenDrum(LS_EUCL);
 		else if (x >= 198 && x < 222) drumRotate(r, -1); else if (x >= 264 && x < 288) drumRotate(r, 1); else return 0;
@@ -13567,6 +13618,7 @@ static void lsOpenDrum(int kind) {
 	int r = gDgEdR, L = gDrLen[r] < 1 ? 16 : gDrLen[r];
 	if (kind == LS_COND) { for (int i = 0; i < NCOND; i++) snprintf(gLsNm[i], 14, "%s", COND_NAMES[i]); lsOpen("PLAY IF", NCOND, gDrCond[r][gDgEdI], kind); }
 	else if (kind == LS_RATE) { for (int i = 0; i < NDRATE; i++) snprintf(gLsNm[i], 14, "%s", DRATE_NAMES[i]); lsOpen("RATE", NDRATE, gDrRate[r], kind); }
+	else if (kind == LS_DIR) { for (int i = 0; i < NDDIR; i++) snprintf(gLsNm[i], 14, "%s", DDIR_NAMES[i]); lsOpen("PLAY ORDER", NDDIR, gDrDir[r], kind); }
 	else if (kind == LS_LEN) { for (int i = 0; i < DSTEP; i++) snprintf(gLsNm[i], 14, "%d", i + 1); lsOpen("LENGTH (STEPS)", DSTEP, L - 1, kind); }
 	else { int n = 0; for (int i = 0; i < L; i++) if (drumCellOn(r, i)) n++; for (int i = 0; i <= L; i++) snprintf(gLsNm[i], 14, "%d", i); lsOpen("EUCLID HITS", L + 1, n, kind); }
 }
@@ -13610,6 +13662,7 @@ static void lsPick(int i) {
 	case LS_COND: drumGridMark(); gDrCond[r][gDgEdI] = (u8)i; gDrumSaveDue = 1; break;
 	case LS_RATE: gDrRate[r] = (u8)i; gDrumSaveDue = 1; break;
 	case LS_LEN: gDrLen[r] = (u8)(i + 1); gDrumSaveDue = 1; break;
+	case LS_DIR: gDrDir[r] = (u8)i; gDrumSaveDue = 1; break;
 	case LS_SESS: if (gLsSess[i] == -2) { gLs = 0; demoOpen(); return; } gSessWant = gLsSess[i]; gSessDue = 3; snprintf(m, sizeof(m), "LOADING %s...", gLsNm[i]); say(m); return;
 	case LS_NEWS: if (i == 0) { gSessDue = 2; say("SAVING, THEN A NEW SESSION..."); } else { gSessClear = 1; } return;
 	case LS_BARS: { int nb = NSTEP / ROLL_VIEW; undoMark();
@@ -13741,6 +13794,15 @@ static void drumCellSet(int r, int i, int on) {
 static void drumRowClear(int r) { myDrumLoad(); drumRowToMine(r); if (r >= 3) memset(gDrumX[r - 3], 0, DSTEP); else memset(gMyDrum[r], 0, DSTEP); memset(gDrRat[r], 0, DSTEP); memset(gDrCond[r], 0, DSTEP); gDrumSaveDue = 1; }
 // MUTATE (MUT on the drum grid): the beat changes a little each tap - hits slide a step, drop out, gain a ratchet or a
 // new velocity, and new hits grow next to the ones there. The kick's downbeats stay put. SELECT + L takes a tap back.
+static void drumDice(int r) {   // DICE: the row's hits thrown again (as many as it had, or 4), velocities too; undoable
+	drumGridMark(); myDrumLoad(); drumRowToMine(r); if (r < 3) gDrumSel[r] = MINE_IDX[r];
+	int L = gDrLen[r] < 1 ? 16 : gDrLen[r], n = 0; u8* v = r < 3 ? gMyDrum[r] : gDrumX[r - 3];
+	for (int i = 0; i < L; i++) if (v[i]) n++;
+	if (!n) n = L >= 4 ? L / 4 : 1;
+	for (int i = 0; i < L; i++) { v[i] = 0; gDrRat[r][i] = 0; gDrCond[r][i] = 0; gDrAcc[r][i] = 0; gDrTn[r][i] = 0; }
+	for (int k = 0; k < n; k++) { int i, t = 0; do { i = rand() % L; if (r == 0 && k == 0) i = 0; } while (v[i] && ++t < 64); v[i] = (u8)(r == 2 ? 110 + rand() % 120 : 150 + rand() % 106); }
+	gDrumSaveDue = 1; if (!gDrums) { gDrums = 1; drumsChanged(); }
+}
 static int drumMutate(float amt) {   // main thread, voice lock held; returns how many cells changed
 	if (amt <= 0) return 0;
 	drumGridMark(); int ch = 0;
@@ -13857,7 +13919,8 @@ static void mirUiApply(void) {   // the mirror's main loop: the 3DS's drums, tem
 static void drumGridMark(void) { static HistE e; histSnap(&e, 2, 0); histPush(gUndoH, &gUndoN, &e); gRedoN = 0; histFlags(); }
 static int gHoldR = -1, gHoldI = -1, gHoldOff = 0, gHoldMoved = 0, gHoldX0 = 0, gHoldY0 = 0, gHoldVel = 0, gHoldV0 = 0; static u64 gHoldT = 0;   // a press waiting to become a HOLD
 static int drumGridTouch(int x, int y, int press) {   // 1 = redraw
-	static int paint = -1;
+	static int paint = -1, pRow = -1, pY0 = 0, pTop = 0, pN = 0; static short pI[DSTEP], pH[DSTEP];   // painting hits on: along the row you started in, the
+	// velocity following the finger: the highest point it reached is full (230), lower is softer (drag up: rising, down: falling, flat: even)
 	if (gDgEd) return dgEdTouch(x, y, press);
 	if (!press && gHoldR >= 0 && gHoldI >= 0 && gHoldOff && !gHoldVel) {   // a lit step, dragged straight up or down: its VELOCITY
 		int dx = x - gHoldX0, dy = y - gHoldY0;
@@ -13868,6 +13931,16 @@ static int drumGridTouch(int x, int y, int press) {   // 1 = redraw
 		if (*vp != v) { *vp = (u8)v; gDrumSaveDue = 1; char m[24]; snprintf(m, sizeof(m), "VELOCITY %d", v * 127 / 255); say(m); return 1; }
 		return 0;
 	}
+	if (!press && paint == 1 && pRow >= 0 && x >= DG_LX) {   // painting on: the start row, a velocity ramp from how far up / down the finger has gone (it may leave the row)
+		int i = (int)((x - DG_LX) / ((320 - DG_LX - 2) / 16.0f)); if (i < 0 || i > 15) return 0; i += DP0;
+		int rr = (y - DG_TOP) / DG_RH;
+		if (gHoldR >= 0) { if (rr == gHoldR && i == gHoldI) goto notPaint; gHoldMoved = 1; gHoldR = -1; }
+		int h = pY0 - y, ch = 0; if (h > pTop) { pTop = h; ch = 1; }
+		if (!drumCellOn(pRow, i) && pN < DSTEP) { drumCellSet(pRow, i, 1); pI[pN] = (short)i; pH[pN++] = (short)h; ch = 1; }
+		if (ch) { u8* vv = pRow < 3 ? gMyDrum[pRow] : gDrumX[pRow - 3]; for (int k = 0; k < pN; k++) { int v = 230 - (pTop - pH[k]) * 3; vv[pI[k]] = (u8)(v < 24 ? 24 : v); } }
+		return ch;
+	}
+	notPaint:
 	if (y < DG_TOP) {
 		if (x >= 175 && x < 209) { if (!gDrFill) { gDrFill = 1; return 1; } return 0; }   // FILL: while held
 		if (!press) return 0;
@@ -13917,6 +13990,7 @@ static int drumGridTouch(int x, int y, int press) {   // 1 = redraw
 	if (press) {   // an empty step goes on now; a lit one waits: let go = off, hold = its editor, drag = paint off along the row
 		drumGridMark(); gHoldR = r; gHoldI = i; gHoldT = osGetTime(); gHoldMoved = 0; gHoldX0 = x; gHoldY0 = y; gHoldVel = 0;
 		if (drumCellOn(r, i)) { gHoldOff = 1; paint = -1; } else { gHoldOff = 0; paint = 1; drumCellSet(r, i, 1); }
+		pRow = r; pY0 = y; pTop = 0; pN = 0; if (paint == 1) { pI[0] = (short)i; pH[0] = 0; pN = 1; }
 		return 1;
 	}
 	if (gHoldR >= 0 && gHoldI >= 0 && (r != gHoldR || i != gHoldI)) {   // moved off: it's a drag
@@ -13926,6 +14000,7 @@ static int drumGridTouch(int x, int y, int press) {   // 1 = redraw
 		if (!drumCellOn(gHoldR, gHoldI)) drumCellSet(gHoldR, gHoldI, 1);
 		gDgEd = 1; gDgEdR = gHoldR; gDgEdI = gHoldI; gHoldR = -1; gHoldOff = 0; paint = -1; gDgDrag = -1; return 1;
 	}
+
 	if (paint >= 0 && drumCellOn(r, i) != paint) { drumCellSet(r, i, paint); return 1; }
 	return 0;
 }
@@ -13944,6 +14019,25 @@ static void drumRecHit(int r, float vel) {   // a hit played live onto row r, at
 	else if (!gSeqPlaying && gDrRate[r] == 0) { float len = (gDrumStep & 1) ? 1.0f - gSwing : 1.0f + gSwing; if (gDrumPh > len * 0.5f) st = (st + 1) % L; }
 	drumRowToMine(r); if (r >= 3) gDrumX[r - 3][st] = (u8)(vel * 255); else gMyDrum[r][st] = (u8)(vel * 255); gDrumSaveDue = 1;
 	if (gCsndOK) { if (gDrumCh[0] < 0) drumPickChannels(); drumHit(DG_DRUM[r], vel); csndExecCmds(false); }
+}
+static void shakeDrumTick(u32 keys) {   // main thread, voice lock held: SHAKE (HIT + REC / MUTATE) on the DRUMS page
+	static int armed = 1, over = 0; static u64 lastHit = 0, lastMut = 0, lastTouch = 0; u64 t = osGetTime();
+	if (keys & KEY_TOUCH) lastTouch = t;   // tapping the screen jolts it too
+	float thr = 0.85f - 0.6f * gShakeSens; over = gShakeD > thr ? over + 1 : 0;
+	if (gShakeD < thr * 0.35f) armed = 1;
+	if (!(gDrumOnB || gDrumInSeq) || gDgEd || !armed || over < 2 || t - lastTouch < 250) return;
+	if (gShakeAct == 2) {   // MUTATE: one change per shake, a second apart at most
+		if (t - lastMut < 1000) return;
+		lastMut = t; int n = drumMutate(gDrMutAmt); gMutFlash = 12; char m[48]; snprintf(m, sizeof m, n ? "SHAKE MUTATE: %d CHANGES (SELECT+L UNDOES)" : "SHAKE MUTATE: NOTHING TO CHANGE YET", n); say(m);
+	} else {   // HIT + REC: the picked row, as hard as the shake; recorded while REC / MIC TAP is on and it plays
+		if (t - lastHit < 70 || gDrumBuilt != gKit) return;
+		int r = gDgSel >= 0 && gDgSel < DG_ROWS ? gDgSel : 0; float v = (gShakeD - thr) / (1 - thr + 0.001f); v = 0.35f + 0.65f * (v < 0 ? 0 : v > 1 ? 1 : v);
+		if (!gDrums) { gDrums = 1; drumsChanged(); }
+		if (gSeqPlaying && (gLiveRec || gTapRow >= 0)) { drumGridMark(); drumRecHit(r, v); }
+		else if (gCsndOK) { if (gDrumCh[0] < 0) drumPickChannels(); drumHit(DG_DRUM[r], v); csndExecCmds(false); }
+		gVisBeat = v;
+	}
+	armed = 0; lastHit = t; gLkRedraw = 1;
 }
 static void drumTapTick(float dt) {   // main thread (inside the voice lock), 60 times a second
 	if (gDvPlay && gDrumWant < 0 && gCsndOK && gDrumBuilt == gKit) { if (gDrumCh[0] < 0) drumPickChannels(); drumHit(gDvPlay - 1, 0.85f); csndExecCmds(false); gDvPlay = 0; }   // hear the SOUND edit
@@ -15197,7 +15291,7 @@ static int sessionSaveNow(void) {   // main loop, voice lock let go: write what'
 // A SESSION'S SETTINGS: tempo, key, swing and the rest of what isn't in its patch / patterns / drums files (S00-meta.txt)
 static void sessionMetaWrite(int k) {
 	char p[96]; snprintf(p, sizeof(p), "sdmc:/3ds/syrup/sessions/S%02d-meta.txt", k); FILE* f = fopen(p, "wb"); if (!f) return;
-	fprintf(f, "BPM %d\nROOT %d\nSCALE %d\nSWING %.3f\nROLLCHORD %d\nMIXOUT %.3f\nTSQBARS %d\n", gBPM, gRoot, gScale, gSwing, gRollChord, gMixOut, gTsqBars); fclose(f);
+	fprintf(f, "BPM %d\nROOT %d\nSCALE %d\nSWING %.3f\nROLLCHORD %d\nMIXOUT %.3f\nTSQBARS %d\nPUMPREL %d\n", gBPM, gRoot, gScale, gSwing, gRollChord, gMixOut, gTsqBars, gPumpRel); fclose(f);
 }
 static int sessionMetaRead(int k) {   // voice lock held. 1 = it had one (older sessions don't)
 	char p[96], ky[16]; snprintf(p, sizeof(p), "sdmc:/3ds/syrup/sessions/S%02d-meta.txt", k); FILE* f = fopen(p, "rb"); if (!f) return 0; float v;
@@ -15205,6 +15299,7 @@ static int sessionMetaRead(int k) {   // voice lock held. 1 = it had one (older 
 		if (!strcmp(ky, "BPM") && v >= 30 && v <= 300) gBPM = (int)v; else if (!strcmp(ky, "ROOT") && v >= 0 && v < 12) gRoot = (int)v; else if (!strcmp(ky, "SCALE") && v >= 0 && v < NSCALES) gScale = (int)v;
 		else if (!strcmp(ky, "SWING") && v >= 0 && v <= 0.6f) gSwing = v; else if (!strcmp(ky, "ROLLCHORD") && v >= 0 && v < NCHORD) gRollChord = (int)v; else if (!strcmp(ky, "MIXOUT") && v >= 0 && v <= 2) gMixOut = v;
 		else if (!strcmp(ky, "TSQBARS") && (v == 1 || v == 2 || v == 4)) gTsqBars = (int)v;
+		else if (!strcmp(ky, "PUMPREL") && v >= 0 && v < 3) gPumpRel = (int)v;
 	}
 	fclose(f); return 1;
 }
@@ -15514,7 +15609,7 @@ int main(void) {
 				else kitHitSound(0, v);
 				armed = 0; lastHit = tnow; }
 			if (gShakeD < 0.2f) armed = 1;
-		}
+		} else if (gShakeAct && !gSafeMode) shakeDrumTick(kHeld | kDown);
 		micRecTick(1.0f / 60); micPadTick(1.0f / 60); webUpTick(); if (gPanicClr > 0) { gPanicClr--; fxTailsClear(); } prerollTick(1.0f / 60); seqTapTick(1.0f / 60); tapeTick(); thruTick(); linkTick(1.0f / 60); dlTick(); upTick(); echoTick(); grainsTick(); revTypeApply(); netTabTick(); drumTapTick(1.0f / 60); micTempoTick(1.0f / 60);
 		if (midiTick()) topDirty = botDirty = 1;
 		if (gOfType) {   // OUT FILTER cutoff mod: the mod matrix and ENV 2 of the newest note
@@ -15681,7 +15776,7 @@ int main(void) {
 					if (ex) seSet(gSeSel, seGet(gSeSel) + ex);
 					if (kDown & KEY_B) { kDown &= ~KEY_B; gStepEd = -1; botDirty = 1; }
 				} else {   // drum step / SOUND editor
-					int nf = gDgEd == 1 ? 5 : 12, r = gDgEdR;
+					int nf = gDgEd == 1 ? 5 : 16, r = gDgEdR;
 					if (ey) gDgSelF = (gDgSelF % nf - ey + nf) % nf;
 					if (ex) {
 						static int marked = 0; if (!marked || !curShown()) { drumGridMark(); marked = 1; }
@@ -15695,7 +15790,11 @@ int main(void) {
 							if (k != 0 && k != 6 && k != 7) gDvRebuildT = osGetTime() + 350; else gDvPlay = r + 1; }
 						else if (gDgSelF == 8) gDrRate[r] = (u8)((gDrRate[r] + NDRATE + ex) % NDRATE);
 						else if (gDgSelF == 9) { int v = gDrLen[r] + ex; gDrLen[r] = (u8)(v < 1 ? 1 : v > DSTEP ? DSTEP : v); }
-						else if (gDgSelF == 10) drumEuclid(r, ex); else drumRotate(r, ex);
+						else if (gDgSelF == 10) drumEuclid(r, ex); else if (gDgSelF == 11) drumRotate(r, ex);
+						else if (gDgSelF == 12) gDrDir[r] = (u8)((gDrDir[r] + NDDIR + ex) % NDDIR);
+						else if (gDgSelF == 13) { int v = gDrSwg[r] + ex; gDrSwg[r] = (u8)(v < 0 ? 0 : v > 5 ? 5 : v); }
+						else if (gDgSelF == 14) drumDice(r);
+						else gScKey ^= (u16)(1 << r);
 						gDrumSaveDue = 1;
 					}
 					if (kDown & KEY_B) { kDown &= ~KEY_B; gDgEd = 0; botDirty = 1; }
