@@ -5130,9 +5130,11 @@ static void drawFooter(int page, int sel) {
 }
 
 static void drawPanelCard(int page, int sel);
+static void drawUlmTop(void); static int ulmOn(void);
 static void drawTop(int page, int sel, int oct, int latch) {
 	gLatchShow = latch;
 	fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL); fbW = 400;
+	if (ulmOn()) { drawUlmTop(); return; }   // LAYOUT: ULM
 	if (page == 8 && visActive(8)) return;   // the GPU frame covers the whole screen; overlay is drawn after the copy
 	rect(0, 0, 400, 240, BG);
 	drawHeader(page);
@@ -8076,6 +8078,78 @@ static int ulmTouch(int x, int y, int press, int release) {   // 1 = redraw
 		return ulmTouch(x, y, 1, 0);
 	}
 	return 0;
+}
+// ---- ULM top screen: the header, an FL-style piano roll of the pattern (keys down the left, notes as bars lit by
+// velocity, a bar ruler with the loop and the playhead, a velocity lane), the page map, and the value pop-up
+static void ulNoteName(int m, char* o) { snprintf(o, 6, "%s%d", NOTE_NAMES[m % 12], m / 12 - 1); }
+static void drawUlmTop(void) {
+	fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL); fbW = 400;
+	rectP(0, 0, 400, 240, UC_BG);
+	// header
+	rectP(0, 0, 400, 20, UC_BG); rectP(0, 20, 400, 1, UC_LINE);
+	text(8, 6, "SYRUP", 1, RGB3(UC_ACC));
+	{ char st[64]; int voices = 0; for (int i = 0; i < NVS; i++) if (gV[i].active && gV[i].started && !gV[i].isEcho) voices++;
+	  int len = gSeqLen < 1 ? 1 : gSeqLen;
+	  if (gSeqPlaying) rectP(58, 7, 6, 6, UC_ACC); else for (int i = 0; i < 7; i++) rectP(58, 6 + i, i < 4 ? i + 1 : 7 - i, 1, UC_ACC);
+	  snprintf(st, sizeof(st), "%s", gSeqPlaying ? "PLAY" : "STOP"); text(68, 6, st, 1, RGB3(UC_TXT));
+	  text(112, 6, "BPM", 1, RGB3(UC_DIM)); snprintf(st, sizeof(st), "%d", gBPM); text(140, 6, st, 1, RGB3(UC_TXT));
+	  text(172, 6, "PAT", 1, RGB3(UC_DIM)); snprintf(st, sizeof(st), "%d", gPatCur + 1); text(200, 6, st, 1, RGB3(UC_TXT));
+	  text(224, 6, "STEP", 1, RGB3(UC_DIM)); snprintf(st, sizeof(st), "%02d/%02d", gSeqPos >= 0 ? gSeqPos + 1 : 0, len); text(260, 6, st, 1, RGB3(UC_TXT));
+	  snprintf(st, sizeof(st), "%dV %d%%", voices, cpuPct()); text(394 - (int)strlen(st) * 8, 6, st, 1, RGB3(UC_DIM)); }
+	// the roll's range: two octaves around the pattern's notes (more if it spans more)
+	int lo = 127, hi = 0, len = gSeqLen < 1 ? 1 : gSeqLen > NSTEP ? NSTEP : gSeqLen;
+	for (int s = 0; s < len; s++) for (int k = 0; k < gSeq[s].n && k < 4; k++) { int m = gSeq[s].note[k] + gSeq[s].pitch; if (m < lo) lo = m; if (m > hi) hi = m; }
+	if (lo > hi) { lo = 48; hi = 72; }
+	lo = lo / 12 * 12; if (hi < lo + 24) hi = lo + 24; if (hi - lo > 47) hi = lo + 47;
+	int rows = hi - lo + 1;
+	const int KX = 4, KW = 24, RX = KX + KW + 1, RW = 400 - RX - 96, RY = 34, RH = 172, VY = 210, VH = 26;
+	int rh = RH / rows; if (rh < 3) rh = 3; int rtop = RY + (RH - rh * rows) / 2;
+	float sw = RW / (float)len;
+	// ruler: bars, beats, the loop, the playhead
+	rectP(RX, 23, RW, 10, UC_BTN); rectP(RX, 23, RW, 2, UC_ACC);
+	for (int s = 0; s < len; s += 4) { int x = RX + (int)(s * sw); if (s % 16 == 0) { char b[4]; snprintf(b, sizeof(b), "%d", s / 16 + 1); text(x + 2, 25, b, 1, RGB3(UC_HI)); } else rectP(x, 29, 1, 4, UC_DIM); }
+	// keys and lanes
+	for (int r = 0; r < rows; r++) {
+		int m = hi - r, y = rtop + r * rh, blk = (0x54A >> (m % 12)) & 1;   // C# D# F# G# A#
+		rectP(KX, y, blk ? KW - 8 : KW, rh - 1, blk ? UC_BTN : UC_PILL);
+		if (m % 12 == 0 && rh >= 7) { char n[6]; ulNoteName(m, n); text(KX + 1, y + (rh - 8) / 2, n, 1, RGB3(UC_INK)); }
+		rectP(RX, y, RW, rh, blk ? UC_BTN : UC_RAIL);
+		rectP(RX, y + rh - 1, RW, 1, m % 12 == 0 ? UC_EDGE : UC_BG);
+	}
+	for (int s = 0; s <= len; s++) { int x = RX + (int)(s * sw); if (x >= RX + RW) x = RX + RW - 1; rectP(x, rtop, 1, rh * rows, s % 16 == 0 ? UC_DIM : s % 4 == 0 ? UC_EDGE : UC_LINE); }
+	// notes: bars as long as they last, brighter the harder they're played; the accent's edge in white
+	rectP(RX, VY, RW, VH, UC_BTN);
+	for (int s = 0; s < len; s++) { const Step* st = &gSeq[s]; if (st->n <= 0 || st->skip) continue;
+		float v = st->vel / 255.0f; int acc = st->fl & 1;
+		u8 c[3]; for (int i = 0; i < 3; i++) c[i] = (u8)(UC_BG[i] + (UC_ACC[i] - UC_BG[i]) * (0.45f + 0.55f * v));
+		for (int k = 0; k < st->n && k < 4; k++) {
+			int m = st->note[k] + st->pitch; if (m < lo || m > hi) continue;
+			int nl = noteLen(st, k); int x = RX + (int)(s * sw) + 1, w = (int)(nl * sw) - 1; if (x + w > RX + RW) w = RX + RW - x; if (w < 2) w = 2;
+			int y = rtop + (hi - m) * rh;
+			rectP(x, y, w, rh - 1, c); if (acc) rectP(x, y, w, 1, UC_HI);
+		}
+		int x = RX + (int)(s * sw) + 1, h = (int)(v * (VH - 4)) + 1;
+		rectP(x, VY + VH - 2 - h, 2, h, c); rectP(x - 1, VY + VH - 3 - h, 4, 2, c);
+	}
+	text(KX, VY + 9, "VEL", 1, RGB3(UC_DIM));
+	if (gSeqPos >= 0) { int x = RX + (int)(gSeqPos * sw); rectP(x, rtop, 2, rh * rows, UC_HI); for (int i = 0; i < 4; i++) rectP(x - 3 + i, 23 + i, 8 - 2 * i, 1, UC_HI); }
+	// the page map: where the bottom screen is
+	{ const int MX = 400 - 90; static const char* RN[4] = {"SND", "MOD", "FX", "SEQ"};
+	  static const char* C[4][5] = {{"OSCA", "OSCB", "SUB", "FILT", "ENV"}, {"LFO", "ENV", "MTRX", "MACR", "MOTN"}, {"LOFI", "MOD", "EQ", "SPAC", "OTT"}, {"ROLL", "DRUM", "CLIP", "KEYS", "MIX"}};
+	  int sr = ulmSec() == 2 ? 2 : 0, sc = ulmTab();
+	  text(MX, 26, "MAP", 1, RGB3(UC_DIM));
+	  for (int r = 0; r < 4; r++) { int y = 38 + r * 26; text(MX, y, RN[r], 1, RGB3(r == sr ? UC_HI : UC_DIM));
+		for (int c2 = 0; c2 < 5; c2++) { int on = r == sr && c2 == sc, x = MX + c2 * 17; rectP(x, y + 10, 15, 10, on ? UC_ACC : UC_RAIL); } }
+	  { char t[24]; snprintf(t, sizeof(t), "%s", C[sr][sc]); text(MX, 146, sr == 2 ? "FX >" : "SND >", 1, RGB3(UC_DIM)); text(MX + (sr == 2 ? 40 : 48), 146, t, 1, RGB3(UC_HI)); }
+	  text(MX, 162, "PATCH", 1, RGB3(UC_DIM)); { char pn[12]; snprintf(pn, sizeof(pn), "%.10s", gPatchName); text(MX, 174, pn, 1, RGB3(gEdited ? UC_RECT : UC_ACC)); } }
+	// the value pop-up
+	if (gCallT > 0 && gCallP) {
+		const Param* p = (const Param*)gCallP; char v[24]; paramFmt(p, v, sizeof(v)); if (strlen(v) > 7) v[7] = 0;
+		int bw = 180, bx = RX + RW / 2 - bw / 2, by = 82;
+		rectP(bx, by, bw, 64, UC_ACC); rectP(bx + 2, by + 2, bw - 4, 60, UC_BTN);
+		char nm[24]; snprintf(nm, sizeof(nm), "%.20s", p->name); ulText(bx + bw / 2, by + 8, nm, UC_TXT);
+		text(bx + bw / 2 - (int)strlen(v) * 12, by + 26, v, 3, RGB3(UC_HI));
+	}
 }
 static void drawBottomBody(int base, const u8* on, int helpOn, int latch) {
 	if (gThemePick) { drawThemePick(); return; }
@@ -13148,7 +13222,7 @@ static void visBlit(int y0, int y1) {
 	for (int x = 0; x < VIS_W; x++) memcpy(fbp + ((VIS_X + x) * 240 + m0) * 3, gVisLin + (x * 240 + m0) * 3, (m1 - m0 + 1) * 3);
 }
 
-static int visActive(int page) { return gGpuOK && !gGpuHung && ((gGpuFx && page >= 1 && page <= 6) || page == 8); }
+static int visActive(int page) { return gGpuOK && !gGpuHung && !ulmOn() && ((gGpuFx && page >= 1 && page <= 6) || page == 8); }   // (ULM: the roll has the top screen)
 static void visFrame(int page, float dt) {
 	gVisT += dt;
 	float e = 0; for (int i = 0; i < NVS; i++) if (gV[i].active && !gV[i].isEcho) e += gV[i].env;
@@ -14551,6 +14625,7 @@ int main(void) {
 			if (fading) botDirty = 1; }
 		if (memcmp(on, onPrev, sizeof(on))) { memcpy(onPrev, on, sizeof(on)); botDirty = 1; topDirty = 1; }
 		gChordKey = gChord && curKey >= 0 ? curKey : -1;
+		{ static int lastU = -2; if (gUlm && gSeqPos != lastU) { lastU = gSeqPos; topDirty = 1; } }   // ULM: the roll's playhead
 		{ static int lastStep = -1; if (gSeqPlaying && gSeqPos != lastStep && !gGridOn) { lastStep = gSeqPos; botDirty = 1; } if (!gSeqPlaying && lastStep != -1) { lastStep = -1; botDirty = 1; } }
 
 		gSelName = PAGES[page][sel[page]].name;
