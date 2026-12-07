@@ -67,7 +67,7 @@ bool ndspChnIirBiquadSetParamsBandPassFilter(int id, float f0, float Q)
 	const float a2 = 1.f - a;
 	const float b0 = a;
 	const float b1 = 0.f;
-	const float b2 = a;
+	const float b2 = -a;   // Syrup fix: upstream libctru had +a (boosted DC and notched Fs/4)
 
 	return ndspChnIirBiquadSetParamsCustomFilter(id, a0, a1, a2, b0, b1, b2);
 }

@@ -68,7 +68,7 @@ void ndspChnReset(int id)
 	chn->format = NDSP_FORMAT_PCM16;
 	chn->rate = 1.0f;
 	chn->mix[0] = chn->mix[1] = 1.0f;
-	memset(&chn->mix[2], 0, 14*sizeof(float));
+	memset(&chn->mix[2], 0, sizeof(chn->mix) - 2*sizeof(float));   // Syrup fix: mix has 12 floats (10 left), upstream 14 overflowed into adpcmCoefs
 	LightLock_Unlock(&chn->lock);
 }
 

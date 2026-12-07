@@ -444,6 +444,10 @@ static void ndspiAuxProcess(void)
 
 static void ndspThreadMain(void* arg)
 {
+#ifdef __3DS__
+	// Syrup: enable VFP RunFast (Flush-to-Zero + Default-NaN) so decaying filter/reverb tails never trap into ARM11 denormal slowdowns
+	{ u32 fpscr; __asm__ volatile("vmrs %0, fpscr" : "=r"(fpscr)); fpscr |= (1u << 24) | (1u << 25); __asm__ volatile("vmsr fpscr, %0" :: "r"(fpscr)); }
+#endif
 	ndspThreadRun = true;
 	while (ndspThreadRun)
 	{

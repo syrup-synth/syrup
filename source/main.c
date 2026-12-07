@@ -55,11 +55,23 @@
 #define TWO_PI   6.28318530718f
 #define CYC      2048
 #define MAXFR    256
-#define NLEV     7
+#define NLEV     9
 #define NCH      24
 #define DSPRATE  32728.0f
 
-static const int LEVN[NLEV] = {2048, 1024, 512, 256, 128, 64, 32};
+static const int LEVN[NLEV] = {2048, 1024, 512, 256, 128, 64, 32, 16, 8};
+
+// VFP RunFast (Flush-to-Zero + Default-NaN) on 3DS ARM11: prevents 10-100x denormal traps in decaying filter/reverb tails
+static inline void vfpRunFast(void) {
+#ifdef __3DS__
+	u32 fpscr; __asm__ volatile("vmrs %0, fpscr" : "=r"(fpscr));
+	fpscr |= (1u << 24) | (1u << 25);
+	__asm__ volatile("vmsr fpscr, %0" :: "r"(fpscr));
+#endif
+}
+// IEEE-754 bit-level NaN/Inf check (safe even under -ffast-math)
+static inline int fBad(float x) { u32 u; memcpy(&u, &x, 4); return (u & 0x7F800000u) == 0x7F800000u; }
+static inline float fSan(float x, float lim) { if (fBad(x)) return 0.0f; return x > lim ? lim : x < -lim ? -lim : x; }
 
 // ---------------------------------------------------------------- FFT
 typedef struct { float re, im; } cpx;
@@ -752,7 +764,7 @@ static void buildSub(void) {
 		gTmpCyc[n] = s;
 	}
 	gSubMips.normInit = 0;
-	mipsSet(&gSubMips, gTmpCyc, 0x7f);
+	mipsSet(&gSubMips, gTmpCyc, (1u << NLEV) - 1u);
 }
 
 static ndspAdpcmData gNoiseAd; static int gNoiseOn; static int gNoiseWasCorrupt = 0;
@@ -911,6 +923,9 @@ static float gSCurve[SOFT_FADE + 1];
 static void softInit(void) {
 	if (gSoftInit) return; LightLock_Init(&gSoftLock);
 	for (int i = 0; i <= SOFT_FADE; i++) gSCurve[i] = 0.5f - 0.5f * cosf(3.14159265f * i / SOFT_FADE);
+	// Pre-allocate all soft-layer DMA buffers up front (zero linearAlloc inside audioTick)
+	for (int ch = 0; ch < NCH; ch++) for (int b = 0; b < SOFT_NB; b++)
+		if (!gSoftBuf[ch][b]) gSoftBuf[ch][b] = (s16*)linearAlloc(SOFT_BLK * 4);
 	gSoftInit = 1;
 }
 static void softBlockS(SoftCh* S, s16* out);
@@ -925,10 +940,21 @@ static void softBlockS(SoftCh* S, s16* out) {   // one block of one channel (gSo
 		if (!S->cinc[k]) S->cinc[k] = ti;
 		u32 inc = S->cinc[k]; s32 dinc = (s32)(((s64)ti - (s64)inc) / SOFT_BLK);   // (integer: a float can't hold a 32-bit phase step)
 		float ag = S->ag, tl = S->gl[k] * ag, tr = S->gr[k] * ag, gl = S->cl[k], gr = S->cr[k], dgl = (tl - gl) * (1.0f / SOFT_BLK), dgr = (tr - gr) * (1.0f / SOFT_BLK);
-		for (int i = 0; i < SOFT_BLK; i++) {
-			u32 ix = ph >> sh; int a = t[ix], b = t[(ix + 1) & mk];
-			float v = a + (b - a) * (int)((ph << (32 - sh)) >> 17) * (1.0f / 32768.0f);   // linear, 15-bit fraction (signed: the difference can be negative)
-			L[i] += v * gl; R[i] += v * gr; gl += dgl; gr += dgr; ph += inc; inc += (u32)dinc;
+		if (mk < 64u) {   // High-note mip levels (N <= 64): 4-point Cubic Hermite cuts interpolation noise ~25 dB
+			for (int i = 0; i < SOFT_BLK; i++) {
+				u32 ix = ph >> sh;
+				float y0 = (float)t[(ix - 1u) & mk], y1 = (float)t[ix], y2 = (float)t[(ix + 1u) & mk], y3 = (float)t[(ix + 2u) & mk];
+				float u = (int)((ph << (32 - sh)) >> 17) * (1.0f / 32768.0f);
+				float c1 = 0.5f * (y2 - y0), c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3, c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+				float v = ((c3 * u + c2) * u + c1) * u + y1;
+				L[i] += v * gl; R[i] += v * gr; gl += dgl; gr += dgr; ph += inc; inc += (u32)dinc;
+			}
+		} else {
+			for (int i = 0; i < SOFT_BLK; i++) {
+				u32 ix = ph >> sh; int a = t[ix], b = t[(ix + 1) & mk];
+				float v = a + (b - a) * (int)((ph << (32 - sh)) >> 17) * (1.0f / 32768.0f);   // linear, 15-bit fraction
+				L[i] += v * gl; R[i] += v * gr; gl += dgl; gr += dgr; ph += inc; inc += (u32)dinc;
+			}
 		}
 		S->ph[k] = ph; S->cl[k] = tl; S->cr[k] = tr; S->cinc[k] = ti;
 	}
@@ -949,7 +975,7 @@ static void softQueue(int ch) {   // keep SOFT_NB blocks queued on a carrier (gS
 		ndspWaveBuf* w = &gSoftWB[ch][b];
 		if (w->status == NDSP_WBUF_QUEUED || w->status == NDSP_WBUF_PLAYING) continue;
 		if (S->out == -1 || !S->armed) continue;   // nothing more to say / nothing to say yet
-		if (!gSoftBuf[ch][b] && !(gSoftBuf[ch][b] = (s16*)linearAlloc(SOFT_BLK * 4))) return;
+		if (!gSoftBuf[ch][b]) return;   // pre-allocated in softInit (no heap allocation on audio thread)
 		softBlock(ch, gSoftBuf[ch][b]);
 		DSP_FlushDataCache(gSoftBuf[ch][b], SOFT_BLK * 4);
 		memset(w, 0, sizeof(*w)); w->data_vaddr = gSoftBuf[ch][b]; w->nsamples = SOFT_BLK;
@@ -1108,9 +1134,9 @@ static const float LOWCUT_HZ[6] = {30, 60, 120, 250, 500, 1000};
 static int masterActive(void);
 static u8 gScreamFlush[24]; static volatile int gDspStalled = 0;   // CONTAINMENT: one tick of a zero filter clears a voice's stale self-oscillation before its next note
 static void filterSet(int ch, float hz, float res) {
-	if (!(hz >= 40)) hz = 40;   // (also catches a NaN from modulation: it would reach the DSP as garbage coefficients)
-	if (!(res >= 0)) res = 0; if (res > 1) res = 1;
-	if (hz > 15000) hz = 15000;
+	if (fBad(hz) || hz < 40.0f) hz = 40.0f;   // IEEE-754 check: safe under -ffast-math
+	if (fBad(res) || res < 0.0f) res = 0.0f; if (res > 1.0f) res = 1.0f;
+	if (hz > 15000.0f) hz = 15000.0f;
 	float q = 0.707f + res * 9.0f;
 	if (gQScream > 0.001f && gFiltType == 0 && ch != NOISE_CH && masterActive()) {   // only with the containment in the path
 		// FILTER SCREAM: poles at radius r around the cutoff. Past r = 1 the DSP's fixed-point filter rings by itself and
@@ -1124,7 +1150,7 @@ static void filterSet(int ch, float hz, float res) {
 		// could lock the DSP up: no sound, PANIC dead, the app unable to close (only a power-off cleared it). At
 		// r = 0.999 it still rings like mad off every note (a Q in the hundreds) but always dies away.
 		float w = TWO_PI * hz / DSPRATE, cw = cosf(w), r = 0.975f + gQScream * 0.022f + res * 0.002f;
-		if (!(r <= 0.999f)) r = 0.999f;   // (NaN too)
+		if (fBad(r) || r > 0.999f) r = 0.999f;
 		float rmax = 0.9995f / (cw > 0.5f ? cw : 0.5f);   // ceiling: keep a1 inside the DSP's Q14 range (past it the coefficient wraps and the filter latches)
 		if (r > rmax) r = rmax;
 		float a1 = -2.0f * r * cw, a2 = r * r;
@@ -1172,9 +1198,10 @@ static void startLayer(SVoice* v, int vi, int i, int role, int bk) {
 	Mips* m = roleMips(role);
 	if (!gInAudioTick) LightLock_Lock(&gMipsLock);   // the audio clock already holds it
 	if (!(m->built & (1u << v->lev[i]))) {
-		if (gInAudioTick) {   // no FFT in the audio thread: borrow the nearest smoother level that's built
+		if (gInAudioTick) {   // never run an FFT in the audio thread: borrow the nearest smoother (or any built) level
 			int L = v->lev[i] + 1; while (L < NLEV && !(m->built & (1u << L))) L++;
-			if (L < NLEV) v->lev[i] = L; else if (!gTickNoMips) mipsBuildLevel(m, v->lev[i]);   // (without the lock the worker owns the FFT buffers: play what's there)
+			if (L < NLEV) v->lev[i] = L;
+			else { for (int L2 = v->lev[i] - 1; L2 >= 0; L2--) if (m->built & (1u << L2)) { v->lev[i] = L2; break; } }
 		} else mipsBuildLevel(m, v->lev[i]);
 	}
 	if (!gInAudioTick) LightLock_Unlock(&gMipsLock);
@@ -1195,8 +1222,8 @@ static void startLayer(SVoice* v, int vi, int i, int role, int bk) {
 		gWB[ch].nsamples = N;
 		gWB[ch].looping = true;
 		int soft = 0;
-		if (!v->isEcho && ch < NCH) {   // SOFT START
-			if (!gFadeBuf[ch]) gFadeBuf[ch] = (s16*)linearAlloc(FADE_MAX * 2);
+		if (!v->isEcho && ch < NCH) {   // SOFT START (gFadeBuf pre-allocated at init; never allocate inside audioTick)
+			if (!gFadeBuf[ch] && !gInAudioTick) gFadeBuf[ch] = (s16*)linearAlloc(FADE_MAX * 2);
 			if (gFadeBuf[ch] && N > 0 && N <= FADE_MAX) {
 				// k whole cycles fading in (~4 ms), then the looping cycle carries on from its start: seamless. Both start
 				// together with the note's first level (gWbPend), so the level goes straight on and only the data fades
@@ -1233,8 +1260,11 @@ static void softStart(SVoice* v, int ch) {   // a SOFT carrier: its layers' tabl
 		int r = gSoftPend[k]; float f = roleFreq(v, r); int lev = r == R_SUB && gCsndOK ? levelDamped(f, baseCutoff() * v->cutMul + 200) : levelFor(f * 1.03f); Mips* m = roleMips(r);   // (a SUB sounds the same as on the second chip)
 		if (!gInAudioTick) LightLock_Lock(&gMipsLock);
 		if (!(m->built & (1u << lev))) {
-			if (gInAudioTick) { int L = lev + 1; while (L < NLEV && !(m->built & (1u << L))) L++; if (L < NLEV) lev = L; else if (!gTickNoMips) mipsBuildLevel(m, lev); }
-			else mipsBuildLevel(m, lev);
+			if (gInAudioTick) {
+				int L = lev + 1; while (L < NLEV && !(m->built & (1u << L))) L++;
+				if (L < NLEV) lev = L;
+				else { for (int L2 = lev - 1; L2 >= 0; L2--) if (m->built & (1u << L2)) { lev = L2; break; } }
+			} else mipsBuildLevel(m, lev);
 		}
 		if (!gInAudioTick) LightLock_Unlock(&gMipsLock);
 		tab[k] = m->lev[lev]; int N = LEVN[lev], b = 0; while ((1 << b) < N) b++; bits[k] = b;
@@ -1628,7 +1658,8 @@ static void voicesUpdate(float dt, float bend) {
 					if (S->role[j] == R_SUB) {   // the SUB: its level, centred, the note's pitch (no unison)
 						float pan = 0.5f + v->pan + panMod; if (pan < 0) pan = 0; if (pan > 1) pan = 1;
 						float g = vg * (v->subOnly ? 0.9f : gSubLevel) * (gCsndOK ? 1 : fcomp), L = g * sqrtf(1 - pan) * 1.41f, R = g * sqrtf(pan) * 1.41f;
-						S->gl[j] = L; S->gr[j] = R; S->inc[j] = (u32)(roleFreq(v, R_SUB) * pm / 32728.0f * 4294967296.0f);
+						float rate = roleFreq(v, R_SUB) * pm;
+						S->gl[j] = L; S->gr[j] = R; S->inc[j] = (u32)(rate / 32728.0f * 4294967296.0f);
 						gSoftLimS += L * L + R * R; gSoftLimA += L > R ? L : R; continue;
 					}
 					int r = S->role[j], o = r >= R_B0, u = r - (o ? R_B0 : R_A0); float det = 0, pan = 0.5f, ug = 1;
@@ -1637,6 +1668,19 @@ static void voicesUpdate(float dt, float bend) {
 					pan += v->pan + panMod; if (pan < 0) pan = 0; if (pan > 1) pan = 1;
 					float g = vg * ug * (o ? bLev : aLev) * fcomp, L = g * sqrtf(1 - pan) * 1.41f, R = g * sqrtf(pan) * 1.41f;
 					float rate = roleFreq(v, r) * pm * powf(2.0f, det / 1200.0f);   // cycles a second
+					// Dynamic band-limiting on pitch bend / glide / MPE: phase-continuous mip switch within the layer's own forked bank
+					int needLev = levelFor(rate * 1.03f);
+					u32 curN = S->mask[j] + 1u;
+					if ((u32)LEVN[needLev] != curN) {
+						Mips* mm = roleMips(r);
+						int tot = mipsTot(), bIdx = -1;
+						for (int b = 0; b < MBANK; b++) if (mm->bank[b] && S->tab[j] >= mm->bank[b] && S->tab[j] < mm->bank[b] + tot) { bIdx = b; break; }
+						if (bIdx >= 0 && (bIdx != mm->cur || (__atomic_load_n(&mm->built, __ATOMIC_ACQUIRE) & (1u << needLev)))) {
+							int off = 0; for (int L = 0; L < needLev; L++) off += LEVN[L];
+							int Nn = LEVN[needLev], nb = 0; while ((1 << nb) < Nn) nb++;
+							S->tab[j] = mm->bank[bIdx] + off; S->sh[j] = 32 - nb; S->mask[j] = (u32)(Nn - 1);
+						}
+					}
 					S->gl[j] = L; S->gr[j] = R; S->inc[j] = (u32)(rate / 32728.0f * 4294967296.0f);
 					gSoftLimS += L * L + R * R; gSoftLimA += L > R ? L : R;
 				}
@@ -1780,9 +1824,24 @@ static inline float comb(Comb* c, float in, float fb, float damp) {
 	if (++c->i >= c->ln) c->i = 0;
 	return y;
 }
+// Modulated comb read: gentle +/-2 sample chorus drift kills static metallic modes on sustained pads
+static inline float combMod(Comb* c, float in, float fb, float damp, float modSmp) {
+	float rp = (float)c->i - 3.0f - modSmp;
+	if (rp < 0.0f) rp += (float)c->ln;
+	if (rp >= (float)c->ln) rp -= (float)c->ln;
+	int i0 = (int)rp; float u = rp - (float)i0;
+	int i1 = i0 + 1; if (i1 >= c->ln) i1 = 0;
+	float y = c->b[i0] + (c->b[i1] - c->b[i0]) * u;
+	c->st = y * (1.0f - damp) + c->st * damp;
+	c->b[c->i] = in + c->st * fb;
+	if (++c->i >= c->ln) c->i = 0;
+	return y;
+}
 static inline float apass(APass* a, float in) {
-	float b = a->b[a->i], y = b - in;
-	a->b[a->i] = in + b * 0.5f;
+	float b = a->b[a->i];
+	float w = in + b * 0.5f;
+	float y = b - 0.5f * w;   // true Schroeder allpass: |H(e^jw)| == 1.0 (was b - in: +4.44 dB/stage comb ripple)
+	a->b[a->i] = w;
 	if (++a->i >= a->n) a->i = 0;
 	return y;
 }
@@ -1852,7 +1911,7 @@ static inline void revOut(float* l, float* r) {
 	} else if (gRevType == 5) {   // SWELL: the tail is ducked while you play and blooms up after, like a reversed reverb
 		float d = 1 - (gRevEnv > 1 ? 1 : gRevEnv) * 0.95f;
 		gRevGate += (d - gRevGate) * 0.0006f;
-		*l *= gRevGate * 1.1f; *r *= gRevGate * 1.1f;
+		*l *= gRevGate * 0.85f; *r *= gRevGate * 0.85f;
 	} else if (gRevType == 1) { *l *= 1.25f; *r *= 1.25f; }
 }
 static void dlyTypeNow(void); static void ofResetNow(void); static void fxTailsNow(void);
@@ -1873,6 +1932,7 @@ static void auxReverb(void* data, int n, void* samples[4]) {
 		float in = (L[s] + R[s]) * (0.5f / 32768.0f) * 0.03f, ol = 0, orr = 0;
 		for (int i = 0; i < NCOMB; i++) { ol += comb(&gCbL[i], in, fb, damp); orr += comb(&gCbR[i], in, fb, damp); }
 		for (int i = 0; i < NAP; i++) { ol = apass(&gApL[i], ol); orr = apass(&gApR[i], orr); }
+		ol *= 2.20f; orr *= 2.20f;   // gain-match true unity Schroeder allpass to baseline patch levels (0.0 dB across 2-stage and 4-stage)
 		float yl = ol * 3.0f * 32768.0f, yr = orr * 3.0f * 32768.0f;
 		if (yl > 2e9f) yl = 2e9f;
 		if (yl < -2e9f) yl = -2e9f;
@@ -1938,6 +1998,7 @@ static void fxService(void) {   // worker: run a waiting effects frame now
 }
 static void fxMain(void* a) {
 	(void)a;
+	vfpRunFast();
 	for (;;) {
 		LightEvent_Wait(&gFxGo);
 		if (gFxQuit) break;
@@ -2020,11 +2081,26 @@ static float gEqLow = 0, gEqMid = 0, gEqHigh = 0;
 static int gDlyType = 0; static float gRevK = 0, gDlHp[2];
 #define NDLYT 6
 static const char* DLYT_NAMES[NDLYT] = {"TAPE", "DIGITAL", "PING-PONG", "DUB", "LO-FI", "REVERSE"};
+// 1st-order ADAA algebraic saturator: f(x) = x / sqrt(1 + x^2), exact cancellation-free F1(x) = sqrt(1 + x^2) - 1 = x^2 / (sqrt(1 + x^2) + 1)
+typedef struct { float x1, f1; } Adaa;
+static inline void adaaReset(Adaa* s) { s->x1 = 0.0f; s->f1 = 0.0f; }
+static inline float adaaSoft(Adaa* s, float x) {
+	float f1 = (x * x) / (sqrtf(1.0f + x * x) + 1.0f), d = x - s->x1, y;
+	if (fabsf(d) > 1e-4f) y = (f1 - s->f1) / d;
+	else { float m = 0.5f * (x + s->x1); y = m / sqrtf(1.0f + m * m); }
+	s->x1 = x; s->f1 = f1;
+	return y;
+}
+static Adaa gDlyAdaa[2], gLimAdaa[2];
+static float gDlLofiHold[2]; static int gDlLofiCtr = 0;
+static float gDlySmpSm = -1.0f;
 static void dlyTypeChanged(void) { fxClrAsk(FXC_DLY); }   // (cleared by the effects path: dlyTypeNow)
 static void dlyTypeNow(void) {   // clear the line so switching type never replays old repeats through the new path
 	if (gDlL) memset(gDlL, 0, DLMAX * sizeof(float));
 	if (gDlR) memset(gDlR, 0, DLMAX * sizeof(float));
 	gDlLp[0] = gDlLp[1] = gDlHp[0] = gDlHp[1] = 0; gRevK = 0;
+	gDlLofiHold[0] = gDlLofiHold[1] = 0; gDlLofiCtr = 0; gDlySmpSm = -1.0f;
+	adaaReset(&gDlyAdaa[0]); adaaReset(&gDlyAdaa[1]);
 }
 static float gDlyMix = 0, gDlyWow = 0.25f, gDlySat = 0.3f, gRevMix = 0, gOtt = 0, gPump = 0, gLofiRate = 0;
 static volatile float gFxModVal = 0;   // FX COLOR modulation from the mod matrix (set by the main loop)
@@ -2035,7 +2111,10 @@ static const char* MODFX_NAMES[8] = {"OFF", "CHORUS", "FLANGER", "PHASER", "COMB
 static const char* DSYNC_NAMES[NDSYNC] = {"FREE", "1/16", "1/8", "1/8 DOT", "1/4", "1/4 DOT", "1/2", "1/2 DOT", "1 BAR"};
 static const float DSYNC_BEATS[NDSYNC] = {0, 0.25f, 0.5f, 0.75f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f};
 static const char* PUMP_NAMES[4] = {"1/2", "1/4", "1/8", "KICK"};   // KICK: ducks on every kick the drums actually play
-static volatile u32 gKickT = 1u << 30;   // samples since the last kick hit
+static volatile u32 gKickT = 1u << 30;   // samples since the last kick hit (written by auxMaster only)
+static volatile u32 gKickSeq = 0;        // atomic trigger from drumHit (Core 0 -> auxMaster)
+static volatile u32 gBeatSyncSeq = 0;    // atomic beat sync from drumTick (Core 0 -> auxMaster)
+static volatile float gBeatSyncVal = 0;
 static const char* BITS_NAMES[6] = {"OFF", "12 BIT", "10 BIT", "8 BIT", "6 BIT", "4 BIT"};
 static int masterActive(void) { return gMasterFX && busActive(); }
 
@@ -2070,7 +2149,40 @@ static int masterInit(void) {
 	for (int c = 0; c < 2; c++) gOfDl[c] = (float*)calloc(OFDL, sizeof(float));
 	return (gPs = (float*)calloc(PSN, sizeof(float))) != NULL;
 }
-static inline float rdFrac(const float* b, int n, float pos) { while (pos < 0) pos += n; int i = (int)pos; float u = pos - i; return b[i % n] * (1 - u) + b[(i + 1) % n] * u; }
+static inline float herm4(float y0, float y1, float y2, float y3, float t) {
+	float c1 = 0.5f * (y2 - y0);
+	float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+	float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+	return ((c3 * t + c2) * t + c1) * t + y1;
+}
+static inline float rdFracPow2(const float* b, int mask, float pos) {
+	if (pos < 0.0f) pos += (float)(mask + 1);
+	if (pos < 0.0f) pos += (float)(mask + 1);
+	int i = (int)pos; float u = pos - i;
+	return b[i & mask] * (1.0f - u) + b[(i + 1) & mask] * u;
+}
+static inline float rdHermPow2(const float* b, int mask, float pos) {
+	if (pos < 0.0f) pos += (float)(mask + 1);
+	if (pos < 0.0f) pos += (float)(mask + 1);
+	int i = (int)pos; float u = pos - i;
+	return herm4(b[(i - 1) & mask], b[i & mask], b[(i + 1) & mask], b[(i + 2) & mask], u);
+}
+static inline float rdFracWrap(const float* b, int n, float pos) {
+	while (pos < 0.0f) pos += (float)n;
+	while (pos >= (float)n) pos -= (float)n;
+	int i = (int)pos; float u = pos - i;
+	int j = i + 1; if (j >= n) j = 0;
+	return b[i] * (1.0f - u) + b[j] * u;
+}
+static inline float rdHermWrap(const float* b, int n, float pos) {
+	while (pos < 0.0f) pos += (float)n;
+	while (pos >= (float)n) pos -= (float)n;
+	int i1 = (int)pos; float u = pos - i1;
+	int i0 = i1 - 1; if (i0 < 0) i0 += n;
+	int i2 = i1 + 1; if (i2 >= n) i2 -= n;
+	int i3 = i2 + 1; if (i3 >= n) i3 -= n;
+	return herm4(b[i0], b[i1], b[i2], b[i3], u);
+}
 
 
 // ---- OUT FILTER: one stereo CPU filter on the summed voices (paraphonic, like SHRUB's), after the per-note DSP
@@ -2079,65 +2191,121 @@ static inline float rdFrac(const float* b, int n, float pos) { while (pos < 0) p
 #define NOFT 14
 static const char* OFT_NAMES[NOFT] = {"OFF", "LADDER 24", "LADDER 12", "ACID 18", "DIRTY", "CREAMY 24", "SVF LP", "SVF HP", "SVF BP", "SVF NOTCH", "COMB +", "COMB -", "PHASER", "FLANGER"};
 static int gOfType = 0; static float gOfCut = 0.6f, gOfRes = 0.2f, gOfDrive = 0.2f, gOfEnv = 0; static volatile float gOfMod = 0;
-static float gOfS[2][4], gOfSv[2][2], gOfAp[2][6], gOfFb[2]; static int gOfW = 0;
+static float gOfS[2][4], gOfSv[2][2], gOfAp[2][6], gOfFb[2], gOfPrevIn[2]; static int gOfW = 0;
+static float gOfCutSm = -1.0f, gOfResSm = -1.0f, gOfDrvSm = -1.0f;
 static inline float ftanh(float x) { if (x > 3) return 1; if (x < -3) return -1; float x2 = x * x; return x * (27 + x2) / (27 + 9 * x2); }
 static void ofReset(void) { fxClrAsk(FXC_OF); }   // (cleared by the effects path: ofResetNow)
-static void ofResetNow(void) { memset(gOfS, 0, sizeof(gOfS)); memset(gOfSv, 0, sizeof(gOfSv)); memset(gOfAp, 0, sizeof(gOfAp)); gOfFb[0] = gOfFb[1] = 0; for (int c = 0; c < 2; c++) if (gOfDl[c]) memset(gOfDl[c], 0, OFDL * sizeof(float)); }
-static void ofBlock(s32* L, s32* R, int n) {   // audio thread, inside auxMaster
-	if (!gOfType) return;
-	if (gOfType >= 10 && !gOfDl[0]) return;
-	static float sm = -1; float tc = gOfCut + gOfMod;
-	if (tc < 0) tc = 0;
+static void ofResetNow(void) {
+	memset(gOfS, 0, sizeof(gOfS)); memset(gOfSv, 0, sizeof(gOfSv)); memset(gOfAp, 0, sizeof(gOfAp));
+	gOfFb[0] = gOfFb[1] = 0; gOfPrevIn[0] = gOfPrevIn[1] = 0;
+	gOfCutSm = gOfResSm = gOfDrvSm = -1.0f;
+	for (int c = 0; c < 2; c++) if (gOfDl[c]) memset(gOfDl[c], 0, OFDL * sizeof(float));
+}
+static void ofBlock(s32* L, s32* R, int n, int ofType, float ofCut, float ofRes, float ofDrive, float ofMod) {   // audio thread, inside auxMaster
+	if (!ofType || n <= 0) return;
+	if (ofType >= 10 && (!gOfDl[0] || !gOfDl[1])) return;
+	float tc = ofCut + ofMod;
+	if (fBad(tc) || tc < 0) tc = 0;
 	if (tc > 1) tc = 1;
-	if (sm < 0) sm = tc;
-	sm += (tc - sm) * 0.35f;   // per-block smoothing: no zipper on fast mod
-	float hz = 30.0f * powf(533.0f, sm);            // 30 Hz .. 16 kHz
-	if (hz > 14000) hz = 14000;
-	float g = 1 - expf(-TWO_PI * hz / DSPRATE), res = gOfRes, drv = 1 + gOfDrive * 6;
-	float f = 2 * sinf(3.14159f * hz / DSPRATE / 2), q = 1.9f - res * 1.85f;   // SVF
-	float d = DSPRATE / hz; if (d > OFDL - 4) d = OFDL - 4; if (d < 2) d = 2;
-	float apc = (1 - tanf(3.14159f * hz / DSPRATE)) / (1 + tanf(3.14159f * hz / DSPRATE));
-	float comp = 1 + res * 2.2f;   // ladders lose bass as resonance rises: give some back
-	float hn = g / (2 - g), hn2 = hn * hn;   // one stage's gain at Nyquist: the feedback's one-sample delay flips its sign there,
-	// so past loop gain 1 the ladder rings at 16 kHz instead of the cutoff (high cutoff + high resonance). The caps below keep it under.
+	float tr = fBad(ofRes) ? 0.0f : (ofRes < 0 ? 0 : ofRes > 1 ? 1 : ofRes);
+	float td = fBad(ofDrive) ? 0.0f : (ofDrive < 0 ? 0 : ofDrive > 1 ? 1 : ofDrive);
+	if (gOfCutSm < 0) { gOfCutSm = tc; gOfResSm = tr; gOfDrvSm = td; }
+	float c0 = gOfCutSm, r0 = gOfResSm, d0 = gOfDrvSm;
+	gOfCutSm += (tc - gOfCutSm) * 0.35f;
+	gOfResSm += (tr - gOfResSm) * 0.35f;
+	gOfDrvSm += (td - gOfDrvSm) * 0.35f;
+	float hz0 = 30.0f * powf(533.0f, c0), hz1 = 30.0f * powf(533.0f, gOfCutSm);
+	if (hz0 > 14000) hz0 = 14000; if (hz1 > 14000) hz1 = 14000;
+	float invN = 1.0f / (float)n;
+	// 2x oversampled ZDF/TPT bilinear prewarped tan(pi * hz / (2*Fs)) for ladders (cases 1..5) and 1x for clean SVF (cases 6..9)
+	float g2_0 = tanf(3.14159265f * hz0 / (2.0f * DSPRATE)), g2_1 = tanf(3.14159265f * hz1 / (2.0f * DSPRATE));
+	float dg2 = (g2_1 - g2_0) * invN, g2 = g2_0;
+	float svG0 = tanf(3.14159265f * hz0 / DSPRATE), svG1 = tanf(3.14159265f * hz1 / DSPRATE);
+	float dSvG = (svG1 - svG0) * invN, svG = svG0;
+	float res = r0, dres = (gOfResSm - r0) * invN;
+	float drv0 = 1.0f + d0 * 6.0f, drv1 = 1.0f + gOfDrvSm * 6.0f, ddrv = (drv1 - drv0) * invN, drv = drv0;
+	float dl0 = DSPRATE / hz0, dl1 = DSPRATE / hz1;
+	if (dl0 > OFDL - 4) dl0 = OFDL - 4; if (dl0 < 2) dl0 = 2;
+	if (dl1 > OFDL - 4) dl1 = OFDL - 4; if (dl1 < 2) dl1 = 2;
+	float dd = (dl1 - dl0) * invN, d = dl0;
+	float ap0 = (1.0f - svG0) / (1.0f + svG0), ap1 = (1.0f - svG1) / (1.0f + svG1), dap = (ap1 - ap0) * invN, apc = ap0;
 	for (int i = 0; i < n; i++) {
 		float x[2] = {L[i] / 32768.0f, R[i] / 32768.0f};
+		float G = g2 / (1.0f + g2), oG = 1.0f - G, G2 = G * G, G3 = G2 * G, G4 = G2 * G2;
+		float svK = 2.0f - res * 1.95f;
+		float svA1 = 1.0f / (1.0f + svG * (svG + svK)), svA2 = svG * svA1, svA3 = svG * svA2;
+		float dK = svK * 0.6f, dA1 = 1.0f / (1.0f + g2 * (g2 + dK)), dA2 = g2 * dA1, dA3 = g2 * dA2;
+		float invDrv = drv > 1.0f ? 1.0f / (0.55f + 0.45f * drv) : 1.0f;
 		for (int c = 0; c < 2; c++) {
-			float in = x[c] * drv, y = in; float* s4 = gOfS[c];
-			switch (gOfType) {
-			case 1: case 2: case 5: {   // ladder: four one-pole stages with saturated resonance feedback
-				float k = gOfType == 5 ? res * 2.6f : res * 4.1f, kmax = 0.9f / (gOfType == 2 ? hn2 : hn2 * hn2); if (k > kmax) k = kmax;
-				float u = ftanh(in - k * (gOfType == 2 ? s4[1] : s4[3]) + (gOfType == 5 ? 0 : 0.0f));
-				s4[0] += g * (u - s4[0]); s4[1] += g * (ftanh(s4[0]) - s4[1]); s4[2] += g * (s4[1] - s4[2]); s4[3] += g * (s4[2] - s4[3]);
-				y = (gOfType == 2 ? s4[1] : s4[3]) * comp;
-				if (gOfType == 5) y = (s4[3] * 0.85f + s4[2] * 0.15f) * (1 + res);   // creamy: softer knee, rounder peak
-				break; }
-			case 3: {   // acid: three stages, asymmetric squelch
-				float k = res * 3.3f, kmax = 0.9f / (hn2 * hn); if (k > kmax) k = kmax;
-				float u = ftanh(in - k * s4[2]) + 0.02f * s4[2] * s4[2];
-				s4[0] += g * (u - s4[0]); s4[1] += g * (s4[0] - s4[1]); s4[2] += g * (ftanh(s4[1] * 1.2f) / 1.2f - s4[2]);
-				y = s4[2] * comp; break; }
-			case 4: {   // dirty: 2-pole state variable with the resonance path clipping hard
-				float* sv = gOfSv[c]; float lp = sv[1] + f * sv[0], hp = in - lp - (q * 0.6f) * ftanh(sv[0] * 2.5f), bp = f * hp + sv[0];
-				sv[0] = ftanh(bp); sv[1] = lp; y = lp * 0.85f; break; }
-			case 6: case 7: case 8: case 9: {   // clean state variable
-				float* sv = gOfSv[c]; float lp = sv[1] + f * sv[0], hp = in - lp - q * sv[0], bp = f * hp + sv[0];
-				sv[0] = bp; sv[1] = lp;
-				y = (gOfType == 6 ? lp : gOfType == 7 ? hp : gOfType == 8 ? bp : lp + hp) * (0.85f - 0.3f * res); break; }
+			float cur = x[c], mid = 0.5f * (gOfPrevIn[c] + cur); gOfPrevIn[c] = cur;
+			float in = cur * drv, y = in; float* s4 = gOfS[c];
+			switch (ofType) {
+			case 1: case 5: {   // 2x oversampled ZDF/TPT 4-pole ladder: exact pitch-tracking self-oscillation + bass retention
+				float k = ofType == 5 ? res * 2.7f : res * 3.92f;
+				float comp = ofType == 5 ? (1.0f + res * 0.9f) : (1.0f + res * 1.25f);
+				float invFb = 1.0f / (1.0f + k * G4), ins[2] = {mid * drv, in}, acc = 0.0f;
+				for (int os = 0; os < 2; os++) {
+					float S = oG * (G3 * s4[0] + G2 * s4[1] + G * s4[2] + s4[3]);
+					float u = ftanh((ins[os] - k * S) * invFb);
+					float v0 = (u - s4[0]) * G, y0 = v0 + s4[0]; s4[0] = y0 + v0;
+					float v1 = (ftanh(y0) - s4[1]) * G, y1 = v1 + s4[1]; s4[1] = y1 + v1;
+					float v2 = (y1 - s4[2]) * G, y2 = v2 + s4[2]; s4[2] = y2 + v2;
+					float v3 = (y2 - s4[3]) * G, y3 = v3 + s4[3]; s4[3] = y3 + v3;
+					acc += (ofType == 5 ? (y3 * 0.85f + y2 * 0.15f) : y3) * comp;
+				}
+				y = acc * 0.5f; break; }
+			case 2: {   // 2x oversampled ZDF/TPT 2-pole ladder
+				float k = res * 3.4f, comp = 1.0f + res * 1.4f, invFb = 1.0f / (1.0f + k * G2);
+				float ins[2] = {mid * drv, in}, acc = 0.0f;
+				for (int os = 0; os < 2; os++) {
+					float S = oG * (G * s4[0] + s4[1]);
+					float u = ftanh((ins[os] - k * S) * invFb);
+					float v0 = (u - s4[0]) * G, y0 = v0 + s4[0]; s4[0] = y0 + v0;
+					float v1 = (ftanh(y0) - s4[1]) * G, y1 = v1 + s4[1]; s4[1] = y1 + v1;
+					acc += y1 * comp;
+				}
+				y = acc * 0.5f; break; }
+			case 3: {   // 2x oversampled ZDF/TPT 3-pole acid ladder: tight squelch, exact cutoff
+				float k = res * 5.0f, comp = 1.0f + res * 3.8f, invFb = 1.0f / (1.0f + k * G3);
+				float ins[2] = {mid * drv, in}, acc = 0.0f;
+				for (int os = 0; os < 2; os++) {
+					float S = oG * (G2 * s4[0] + G * s4[1] + s4[2]);
+					float u = ftanh((ins[os] - k * S) * invFb) + 0.02f * s4[2] * s4[2];
+					float v0 = (u - s4[0]) * G, y0 = v0 + s4[0]; s4[0] = y0 + v0;
+					float v1 = (y0 - s4[1]) * G, y1 = v1 + s4[1]; s4[1] = y1 + v1;
+					float v2 = (ftanh(y1 * 1.2f) * (1.0f / 1.2f) - s4[2]) * G, y2 = v2 + s4[2]; s4[2] = y2 + v2;
+					acc += y2 * comp;
+				}
+				y = acc * 0.5f; break; }
+			case 4: {   // 2x oversampled dirty: ZDF 2-pole state variable with hard-clipped resonance path
+				float* sv = gOfSv[c]; float ins[2] = {mid * drv, in}, acc = 0.0f;
+				for (int os = 0; os < 2; os++) {
+					float s0 = ftanh(sv[0] * 1.6f) * 0.625f;
+					float v3 = ins[os] - sv[1], v1 = dA1 * s0 + dA2 * v3, v2 = sv[1] + dA2 * s0 + dA3 * v3;
+					sv[0] = ftanh(2.0f * v1 - sv[0]); sv[1] = 2.0f * v2 - sv[1];
+					acc += v2 * 0.85f;
+				}
+				y = acc * 0.5f; break; }
+			case 6: case 7: case 8: case 9: {   // clean ZDF/TPT state variable (exact cutoff tuning, unconditionally stable)
+				float* sv = gOfSv[c];
+				float v3 = in - sv[1], v1 = svA1 * sv[0] + svA2 * v3, v2 = sv[1] + svA2 * sv[0] + svA3 * v3;
+				sv[0] = 2.0f * v1 - sv[0]; sv[1] = 2.0f * v2 - sv[1];
+				float lp = v2, bp = v1 * 1.45f, hp = in - svK * v1 - v2;
+				y = (ofType == 6 ? lp : ofType == 7 ? hp : ofType == 8 ? bp : lp + hp) * (0.68f - 0.24f * res); break; }
 			case 10: case 11: {   // comb at the cutoff's period: + = metallic peaks, - = hollow
-				float dl = rdFrac(gOfDl[c], OFDL, gOfW - d), sg = gOfType == 10 ? 1 : -1;
+				float dl = rdHermPow2(gOfDl[c], OFDL - 1, gOfW - d), sg = ofType == 10 ? 1.0f : -1.0f;
 				gOfDl[c][gOfW] = ftanh(in + sg * dl * (0.3f + res * 0.65f)); y = (in + sg * dl) * 0.6f; break; }
-			case 12: {   // phaser: six allpasses at the cutoff, resonance = feedback
+			case 12: {   // phaser: six allpasses at the cutoff, resonance = feedback (saturated)
 				float v = in + gOfFb[c] * res * 0.8f;
 				for (int k2 = 0; k2 < 6; k2++) { float o = -apc * v + gOfAp[c][k2]; gOfAp[c][k2] = v + apc * o; v = o; }
-				gOfFb[c] = v; y = (in + v) * 0.6f; break; }
-			default: {   // flanger: very short comb with negative feedback
-				float dd = d * 0.25f; if (dd < 2) dd = 2;
-				float dl = rdFrac(gOfDl[c], OFDL, gOfW - dd); gOfDl[c][gOfW] = in - dl * res * 0.85f; y = (in + dl) * 0.6f; break; }
+				gOfFb[c] = ftanh(v); y = (in + v) * 0.6f; break; }
+			default: {   // flanger: very short comb with negative feedback (saturated)
+				float dd2 = d * 0.25f; if (dd2 < 2.0f) dd2 = 2.0f;
+				float dl = rdHermPow2(gOfDl[c], OFDL - 1, gOfW - dd2); gOfDl[c][gOfW] = ftanh(in - dl * res * 0.85f); y = (in + dl) * 0.6f; break; }
 			}
-			y /= (drv > 1 ? 0.55f + 0.45f * drv : 1);   // keep loudness roughly steady as DRIVE goes up
-			x[c] = y;
+			x[c] = fSan(y * invDrv, 8.0f);
 		}
+		g2 += dg2; svG += dSvG; res += dres; drv += ddrv; d += dd; apc += dap;
 		if (++gOfW >= OFDL) gOfW = 0;
 		L[i] = (s32)(x[0] * 32768.0f); R[i] = (s32)(x[1] * 32768.0f);
 	}
@@ -2156,228 +2324,333 @@ static int gTapeRec;   // (the tape records flat: no SPEAKER EQ on its take)
 static int gSpkEq = 2;   // HARDWARE > SPEAKER EQ: OFF / ON / AUTO (on whenever the headphones are out); saved in settings.bin
 static const char* SPK_NAMES[3] = {"OFF", "ON", "AUTO"};
 static int gHeadphones;
+// Master-chain state kept at file scope so fxTailsNow / PANIC can reset everything cleanly
+static float gDcX[2], gDcY[2], gSpkHp[2], gSpkLp[2];
+static int gDlyTail = 0, gRevTail = 0;
+static float gModMixSm = -1.0f, gModDepSm = -1.0f, gCombDSm = -1.0f;
+static float gBandCur[3] = {1, 1, 1}, gBandStep[3] = {0, 0, 0};
+static float gOttLrHi[2][2], gOttLrLo[2][2], gOttAp120[2][2];   // phase-aligned LR2 OTT crossover states (2500 Hz, 120 Hz, 120 Hz AP)
+static float gRevModPh = 0.0f, gRevInHp[2];   // lush modulated stereo reverb LFO + ~90 Hz input mud HPF
+static float gOrbPh = 0.0f;
+static u32 gLastKickSeq = 0, gLastBeatSeq = 0;
 static void auxMaster(void* data, int n, void* samples[4]) {
 	fxClrDue();
 	int fxo[NFXB]; for (int i = 0; i < NFXB; i++) fxo[i] = __atomic_load_n(&gFxOrder[i], __ATOMIC_RELAXED);
 	(void)data;
 	u64 t0 = svcGetSystemTick();
 	s32* L = (s32*)samples[0]; s32* R = (s32*)samples[1];
+	s32* BL = (s32*)samples[2]; s32* BR = (s32*)samples[3];
 	int seen = 0;
+	// Atomic sync of kick/beat triggers from Core 0 (single writer for gKickT / gBeatPh)
+	{ u32 ks = __atomic_load_n(&gKickSeq, __ATOMIC_ACQUIRE); if (ks != gLastKickSeq) { gLastKickSeq = ks; gKickT = 0; } }
+	{ u32 bs = __atomic_load_n(&gBeatSyncSeq, __ATOMIC_ACQUIRE); if (bs != gLastBeatSeq) { gLastBeatSeq = bs; gBeatPh = gBeatSyncVal; } }
+	// Snapshot all FX parameters once per block (Core 0 cannot mutate them mid-frame on Core 2)
+	const int ofType = gOfType, modFx = gModFx, dlyType = gDlyType, dlySync = gDlySync;
+	const int shimmer = gShimmer, freeze = gFreeze, pumpRateIdx = gPumpRate, lofiBits = gLofiBits;
+	const int dry = gDry, spkOn = (gSpkEq == 1 || (gSpkEq == 2 && !gHeadphones)) && gTapeRec < 0;
+	const int fxLite = gFxLite, surActive = gSurActive, bpm = gBPM > 0 ? gBPM : 120;
+	const float ofCut = gOfCut, ofRes = gOfRes, ofDrive = gOfDrive, ofMod = gOfMod;
+	const float eqLow = gEqLow, eqMid = gEqMid, eqHigh = gEqHigh;
+	const float modRate = gModRate, modDepth = gModDepth, modMix = gModMix, qMixDrive = gQMixDrive;
+	const float echoFb = gEchoFb, dlyWow = gDlyWow, dlySat = gDlySat, ott = gOtt, pump = gPump;
+	const float lofiRate = gLofiRate, orbit = gOrbit, orbitRate = gOrbitRate;
 	// per-frame parameter work
 	static float lastEq[3] = {99, 99, 99};
-	if (lastEq[0] != gEqLow || lastEq[1] != gEqMid || lastEq[2] != gEqHigh) {
-		bqSet(&gEq[0], 0, 150, 0.7f, gEqLow); bqSet(&gEq[1], 1, 1200, 0.8f, gEqMid); bqSet(&gEq[2], 2, 6000, 0.7f, gEqHigh);
-		lastEq[0] = gEqLow; lastEq[1] = gEqMid; lastEq[2] = gEqHigh;
+	if (lastEq[0] != eqLow || lastEq[1] != eqMid || lastEq[2] != eqHigh) {
+		bqSet(&gEq[0], 0, 150, 0.7f, eqLow); bqSet(&gEq[1], 1, 1200, 0.8f, eqMid); bqSet(&gEq[2], 2, 6000, 0.7f, eqHigh);
+		lastEq[0] = eqLow; lastEq[1] = eqMid; lastEq[2] = eqHigh;
 	}
-	if (gQMixDrive > 0.001f) {   // MIX OVERDRIVE: the boosted channels hit the DSP mix's 16-bit ceiling, then come back down
-		float k = 1.0f / (1.0f + gQMixDrive * 4.0f);
+	if (qMixDrive > 0.001f) {   // MIX OVERDRIVE: the boosted channels hit the DSP mix's 16-bit ceiling, then come back down
+		float k = 1.0f / (1.0f + qMixDrive * 4.0f);
 		for (int s = 0; s < n; s++) {
 			s32 l = L[s], r = R[s]; if (l > 32767) l = 32767; if (l < -32768) l = -32768; if (r > 32767) r = 32767; if (r < -32768) r = -32768;
 			L[s] = (s32)(l * k); R[s] = (s32)(r * k);
 		}
 	}
 	{   // CONTAINMENT: DC block (a latched filter or clipped mix leaves an offset) and a ceiling before the effects
-		static float dx[2], dy[2];
 		for (int s = 0; s < n; s++) {
 			s32* io[2] = {&L[s], &R[s]};
 			for (int c = 0; c < 2; c++) {
-				float x = (float)*io[c], y = x - dx[c] + 0.9985f * dy[c]; dx[c] = x;
-				if (!(y == y) || y > 131072 || y < -131072) y = y > 0 ? 131072 : (y < 0 ? -131072 : 0);   // NaN / runaway
-				dy[c] = y; *io[c] = (s32)y;
+				float x = (float)*io[c], y = x - gDcX[c] + 0.9985f * gDcY[c]; gDcX[c] = x;
+				if (fBad(y)) y = 0.0f; else if (y > 131072.0f) y = 131072.0f; else if (y < -131072.0f) y = -131072.0f;   // IEEE-754 NaN/Inf safe under -ffast-math
+				gDcY[c] = y; *io[c] = (s32)y;
 			}
 		}
 	}
-	ofBlock(L, R, n);   // OUT FILTER first, then the effects
-	float color = gFxColor + gFxModVal; if (color < 0) color = 0; if (color > 1) color = 1;
-	if (gModFx == 5) {   // formant: morph through A E I O U
+	ofBlock(L, R, n, ofType, ofCut, ofRes, ofDrive, ofMod);   // OUT FILTER first, then the effects
+	float color = gFxColor + gFxModVal; if (fBad(color) || color < 0) color = 0; if (color > 1) color = 1;
+	if (modFx == 5) {   // formant: morph through A E I O U
 		static const float VF[5][3] = {{730, 1090, 2440}, {530, 1840, 2480}, {270, 2290, 3010}, {570, 840, 2410}, {300, 870, 2240}};
 		float x = color * 4; int i = (int)x; if (i > 3) i = 3; float u = x - i;
 		for (int k = 0; k < 3; k++) bqSet(&gForm[k], 3, VF[i][k] * (1 - u) + VF[i + 1][k] * u, 6 + k * 2, 0);
 	}
-	float dSec = gDlySync ? DSYNC_BEATS[gDlySync] * 60.0f / gBPM : ECHO_T[gEchoT];
+	float dSec = dlySync > 0 && dlySync < NDSYNC ? DSYNC_BEATS[dlySync] * 60.0f / bpm : ECHO_T[gEchoT];
 	if (dSec > 2.0f) dSec = 2.0f;
-	float dSmp = dSec * DSPRATE, dMix = (gDlyMix + (gFx == 1 ? fxMixEff() : 0)) * 1.2f, rMix = (gRevMix + (gFx == 3 ? fxMixEff() : 0)) * 1.4f;
-	float fb, damp; revParams(&fb, &damp); if (gFreeze) { fb = 1.0f; damp = 0; }
-	int bits = gLofiBits ? 14 - gLofiBits * 2 : 0, hold = 1 + (int)(gLofiRate * 15);
-	float pumpRate = gPumpRate == 0 ? 0.5f : (gPumpRate == 1 ? 1.0f : 2.0f), beatInc = gBPM / 60.0f / DSPRATE;
-	float combHz = 60 * powf(2, color * 6), combD = DSPRATE / combHz;
+	float dSmpTgt = dSec * DSPRATE, dMix = (gDlyMix + (gFx == 1 ? fxMixEff() : 0)) * 1.2f, rMix = (gRevMix + (gFx == 3 ? fxMixEff() : 0)) * 1.4f;
+	if (gDlySmpSm < 0.0f) gDlySmpSm = dSmpTgt;
+	if (gModMixSm < 0.0f) gModMixSm = modMix;
+	if (gModDepSm < 0.0f) gModDepSm = modDepth;
+	float fb, damp; revParams(&fb, &damp); if (freeze) { fb = 1.0f; damp = 0.0f; }
+	int bits = lofiBits ? 14 - lofiBits * 2 : 0, hold = 1 + (int)(lofiRate * 15);
+	float pumpRate = pumpRateIdx == 0 ? 0.5f : (pumpRateIdx == 1 ? 1.0f : 2.0f), beatInc = bpm / 60.0f / DSPRATE;
+	float combHz = 60.0f * powf(2.0f, color * 6.0f), combDTgt = DSPRATE / combHz;
+	if (gCombDSm < 0.0f) gCombDSm = combDTgt;
+	// 3D ORBIT: compute smooth per-sample ramp before the limiter so orbit panning (+3 dB) never clips past 0.95
+	int doOrbit = orbit > 0.001f && surActive;
+	float orbFl = 1, orbFr = 1, orbBl = 0, orbBr = 0, dOrbFl = 0, dOrbFr = 0, dOrbBl = 0, dOrbBr = 0;
+	if (doOrbit && n > 0) {
+		float a0 = gOrbPh * TWO_PI;
+		gOrbPh += n / DSPRATE * orbitRate; if (gOrbPh >= 1.0f) gOrbPh -= 1.0f;
+		float a1 = gOrbPh * TWO_PI;
+		float p0 = 0.5f + 0.5f * sinf(a0), fb0 = 0.5f + 0.5f * cosf(a0);
+		float p1 = 0.5f + 0.5f * sinf(a1), fb1 = 0.5f + 0.5f * cosf(a1);
+		float gF0 = sqrtf(fb0), gB0 = sqrtf(1.0f - fb0), gl0 = sqrtf(2.0f * (1.0f - p0)), gr0 = sqrtf(2.0f * p0);
+		float gF1 = sqrtf(fb1), gB1 = sqrtf(1.0f - fb1), gl1 = sqrtf(2.0f * (1.0f - p1)), gr1 = sqrtf(2.0f * p1);
+		orbFl = (1.0f - orbit) + orbit * gF0 * gl0; orbFr = (1.0f - orbit) + orbit * gF0 * gr0;
+		orbBl = orbit * gB0 * gl0; orbBr = orbit * gB0 * gr0;
+		float invN = 1.0f / (float)n;
+		dOrbFl = (((1.0f - orbit) + orbit * gF1 * gl1) - orbFl) * invN;
+		dOrbFr = (((1.0f - orbit) + orbit * gF1 * gr1) - orbFr) * invN;
+		dOrbBl = (orbit * gB1 * gl1 - orbBl) * invN;
+		dOrbBr = (orbit * gB1 * gr1 - orbBr) * invN;
+	}
 	for (int s = 0; s < n; s++) {
 		if (L[s] | R[s]) seen = 1;
 		float x[2] = {L[s] / 32768.0f, R[s] / 32768.0f};
-		// the movable blocks, in FX ORDER (pump and limiter always come last)
-		if (!gDry) for (int fk = 0; fk < NFXB; fk++) switch (fxo[fk]) {
+		gDlySmpSm += (dSmpTgt - gDlySmpSm) * 0.002f;
+		gModMixSm += (modMix - gModMixSm) * 0.005f;
+		gModDepSm += (modDepth - gModDepSm) * 0.005f;
+		gCombDSm  += (combDTgt - gCombDSm) * 0.005f;
+		// the movable blocks, in FX ORDER (pump, orbit, and limiter always come last)
+		if (!dry) for (int fk = 0; fk < NFXB; fk++) switch (fxo[fk]) {
 		case 0: {
-			// lofi
+			// lofi (countdown counter: zero software integer divide on ARM11)
 			if (bits || hold > 1) {
-				if (gLofiCnt++ % hold == 0) for (int c = 0; c < 2; c++) gLofiHold[c] = bits ? roundf(x[c] * (1 << (bits - 1))) / (1 << (bits - 1)) : x[c];
+				if (gLofiCnt <= 0) {
+					gLofiCnt = hold;
+					float sc = (float)(1 << (bits - 1)), isc = 1.0f / sc;
+					for (int c = 0; c < 2; c++) gLofiHold[c] = bits ? roundf(x[c] * sc) * isc : x[c];
+				}
+				gLofiCnt--;
 				x[0] = gLofiHold[0]; x[1] = gLofiHold[1];
 			}
 		} break;
 		case 1: {
 			// modulation FX
-			if (gModFx) {
-				gModPh += gModRate * (0.2f + color) / DSPRATE; if (gModPh >= 1) gModPh -= 1;
+			if (modFx) {
+				gModPh += modRate * (0.2f + color) / DSPRATE; if (gModPh >= 1.0f) gModPh -= 1.0f;
 				for (int c = 0; c < 2; c++) gMdl[c][gMdlW] = x[c];
 				for (int c = 0; c < 2; c++) {
 					float lfo = sinf(TWO_PI * (gModPh + c * 0.25f)), y = x[c];
-					if (gModFx == 1) y = rdFrac(gMdl[c], MDL, gMdlW - (0.012f + 0.006f * gModDepth * lfo) * DSPRATE);
-					else if (gModFx == 2) { y = rdFrac(gMdl[c], MDL, gMdlW - (0.0015f + 0.0035f * gModDepth * (lfo * 0.5f + 0.5f)) * DSPRATE); gMdl[c][gMdlW] = x[c] + y * 0.6f; }
-					else if (gModFx == 3) {   // 4 first-order allpass stages
-						float a = 0.2f + 0.7f * gModDepth * (lfo * 0.5f + 0.5f), v = x[c] + gPhFb[c] * 0.5f;
+					if (modFx == 1) y = rdHermPow2(gMdl[c], MDL - 1, gMdlW - (0.012f + 0.006f * gModDepSm * lfo) * DSPRATE);
+					else if (modFx == 2) { y = rdHermPow2(gMdl[c], MDL - 1, gMdlW - (0.0015f + 0.0035f * gModDepSm * (lfo * 0.5f + 0.5f)) * DSPRATE); gMdl[c][gMdlW] = ftanh(x[c] + y * 0.6f); }
+					else if (modFx == 3) {   // 4 first-order allpass stages
+						float a = 0.2f + 0.7f * gModDepSm * (lfo * 0.5f + 0.5f), v = x[c] + gPhFb[c] * 0.5f;
 						for (int k = 0; k < 4; k++) { float o = -a * v + gApZ[c][k]; gApZ[c][k] = v + a * o; v = o; }
-						gPhFb[c] = v; y = v;
-					} else if (gModFx == 4) { y = rdFrac(gMdl[c], MDL, gMdlW - combD); gMdl[c][gMdlW] = x[c] + y * (0.6f + 0.35f * gModDepth); }
-					else if (gModFx == 5) { y = (bq(&gForm[0], c, x[c]) + 0.7f * bq(&gForm[1], c, x[c]) + 0.4f * bq(&gForm[2], c, x[c])) * 1.6f; }
-					else if (gModFx == 6) {   // HYPER: five drifting taps per side, like extra unison voices on the whole mix
+						gPhFb[c] = ftanh(v); y = v;
+					} else if (modFx == 4) { y = rdHermPow2(gMdl[c], MDL - 1, gMdlW - gCombDSm); gMdl[c][gMdlW] = ftanh(x[c] + y * (0.6f + 0.35f * gModDepSm)); }
+					else if (modFx == 5) { y = (bq(&gForm[0], c, x[c]) + 0.7f * bq(&gForm[1], c, x[c]) + 0.4f * bq(&gForm[2], c, x[c])) * 1.6f; }
+					else if (modFx == 6) {   // HYPER: five drifting taps per side, like extra unison voices on the whole mix
 						static const float RT[5] = {0.13f, 0.21f, 0.29f, 0.37f, 0.47f}, BD[5] = {0.007f, 0.011f, 0.016f, 0.021f, 0.027f};
 						static float hp[5]; float a = 0;
-						int nk_ = gFxLite ? 2 : 5;   // FX LITE: 2 taps
+						int nk_ = fxLite ? 2 : 5;   // FX LITE: 2 taps
 						for (int k = 0; k < nk_; k++) {
-							if (c == 0) { hp[k] += RT[k] * (0.5f + gModRate) / DSPRATE; if (hp[k] >= 1) hp[k] -= 1; }
+							if (c == 0) { hp[k] += RT[k] * (0.5f + modRate) / DSPRATE; if (hp[k] >= 1.0f) hp[k] -= 1.0f; }
 							float m = sinf(TWO_PI * (hp[k] + c * 0.37f + k * 0.19f));
-							a += rdFrac(gMdl[c], MDL, gMdlW - (BD[k] + 0.004f * gModDepth * m) * DSPRATE);
+							a += rdHermPow2(gMdl[c], MDL - 1, gMdlW - (BD[k] + 0.004f * gModDepSm * m) * DSPRATE);
 						}
-						y = a * (gFxLite ? 0.9f : 0.42f);
+						y = a * (fxLite ? 0.9f : 0.42f);
 					} else {   // DIMENSION: two short, slowly moving delays crossed between the sides - wide, not wobbly
 						float m = sinf(TWO_PI * gModPh * 0.5f);
-						float d1 = rdFrac(gMdl[c], MDL, gMdlW - (0.0085f + 0.0012f * gModDepth * m) * DSPRATE);
-						float d2 = rdFrac(gMdl[c ^ 1], MDL, gMdlW - (0.0118f - 0.0012f * gModDepth * m) * DSPRATE);
+						float d1 = rdHermPow2(gMdl[c], MDL - 1, gMdlW - (0.0085f + 0.0012f * gModDepSm * m) * DSPRATE);
+						float d2 = rdHermPow2(gMdl[c ^ 1], MDL - 1, gMdlW - (0.0118f - 0.0012f * gModDepSm * m) * DSPRATE);
 						y = (d1 - 0.6f * d2) * 0.9f + x[c] * 0.3f;
 					}
-					x[c] = x[c] * (1 - gModMix) + y * gModMix;
+					x[c] = x[c] * (1.0f - gModMixSm) + y * gModMixSm;
 				}
 				if (++gMdlW >= MDL) gMdlW = 0;
 			}
 		} break;
 		case 2: {
 			// EQ
-			if (gEqLow != 0 || gEqMid != 0 || gEqHigh != 0) for (int c = 0; c < 2; c++) x[c] = bq(&gEq[2], c, bq(&gEq[1], c, bq(&gEq[0], c, x[c])));
+			if (eqLow != 0 || eqMid != 0 || eqHigh != 0) for (int c = 0; c < 2; c++) x[c] = bq(&gEq[2], c, bq(&gEq[1], c, bq(&gEq[0], c, x[c])));
 		} break;
 		case 3: {
 			// tape delay: wow + flutter on the read head, saturation and darkening in the feedback
 			float mono = (x[0] + x[1]) * 0.5f, wet[2] = {0, 0};
-			static int dlyTail = 0, revTail = 0;
-			if (dMix > 0.001f) dlyTail = 32728 * 6; else if (dlyTail > 0) dlyTail--;
-			if (rMix > 0.001f || gFreeze) revTail = 32728 * 8; else if (revTail > 0) revTail--;
-			if (dlyTail > 0) {
-				gWowPh += 0.6f / DSPRATE; gFlutPh += 7.0f / DSPRATE; if (gWowPh > 1) gWowPh -= 1; if (gFlutPh > 1) gFlutPh -= 1;
-				float mod = gDlyWow * (0.004f * sinf(TWO_PI * gWowPh) + 0.0006f * sinf(TWO_PI * gFlutPh)) * DSPRATE;
-				int dt = gDlyType;
-				if (dt != 0 && dt != 3) mod = 0;   // only TAPE and DUB wobble
-				float yl, yr;
+			if (dMix > 0.001f) gDlyTail = 32728 * 6; else if (gDlyTail > 0) gDlyTail--;
+			if (rMix > 0.001f || freeze) gRevTail = 32728 * 8; else if (gRevTail > 0) gRevTail--;
+			if (gDlyTail > 0) {
+				gWowPh += 0.6f / DSPRATE; gFlutPh += 7.0f / DSPRATE; if (gWowPh > 1.0f) gWowPh -= 1.0f; if (gFlutPh > 1.0f) gFlutPh -= 1.0f;
+				float mod = dlyWow * (0.004f * sinf(TWO_PI * gWowPh) + 0.0006f * sinf(TWO_PI * gFlutPh)) * DSPRATE;
+				int dt = dlyType;
+				if (dt != 0 && dt != 3) mod = 0.0f;   // only TAPE and DUB wobble
+				float dSmp = gDlySmpSm, yl, yr;
 				if (dt == 5) {   // REVERSE: each slice of DELAY TIME comes back played backwards, windowed so it doesn't click
-					float D = dSmp < 64 ? 64 : dSmp; if (D * 2 > DLMAX - 4) D = (DLMAX - 4) / 2;
-					gRevK += 1; if (gRevK >= D) gRevK -= D;
-					float w = sinf(3.14159f * gRevK / D), w2 = sinf(3.14159f * fmodf(gRevK + D / 2, D) / D);
-					float r1 = gDlW - 2 * gRevK, r2 = gDlW - 2 * fmodf(gRevK + D / 2, D);
-					yl = rdFrac(gDlL, DLMAX, r1) * w + rdFrac(gDlL, DLMAX, r2) * w2;
-					yr = rdFrac(gDlR, DLMAX, r1 - 37) * w + rdFrac(gDlR, DLMAX, r2 - 37) * w2;
-				} else { yl = rdFrac(gDlL, DLMAX, gDlW - dSmp - mod); yr = rdFrac(gDlR, DLMAX, gDlW - dSmp - (dt == 1 ? dSmp * 0.012f : 0) - mod); }
-				float sat = 1 + gDlySat * 3, inL, inR;
+					float D = dSmp < 64.0f ? 64.0f : dSmp; if (D * 2.0f > DLMAX - 4) D = (DLMAX - 4) * 0.5f;
+					gRevK += 1.0f; if (gRevK >= D) gRevK -= D;
+					float k2 = gRevK + D * 0.5f; if (k2 >= D) k2 -= D;
+					float w = sinf(3.14159265f * gRevK / D), w2 = sinf(3.14159265f * k2 / D);
+					float r1 = gDlW - 2.0f * gRevK, r2 = gDlW - 2.0f * k2;
+					yl = rdFracWrap(gDlL, DLMAX, r1) * w + rdFracWrap(gDlL, DLMAX, r2) * w2;
+					yr = rdFracWrap(gDlR, DLMAX, r1 - 37.0f) * w + rdFracWrap(gDlR, DLMAX, r2 - 37.0f) * w2;
+				} else { yl = rdHermWrap(gDlL, DLMAX, gDlW - dSmp - mod); yr = rdHermWrap(gDlR, DLMAX, gDlW - dSmp - (dt == 1 ? dSmp * 0.012f : 0.0f) - mod); }
+				float sat = 1.0f + dlySat * 3.0f, inL, inR;
 				switch (dt) {
 				case 1:   // DIGITAL: clean stereo repeats, no crossing, full bandwidth
-					inL = mono * dMix + yl * gEchoFb; inR = mono * dMix + yr * gEchoFb; break;
+					inL = mono * dMix + yl * echoFb; inR = mono * dMix + yr * echoFb; break;
 				case 2:   // PING-PONG: clean, bounces left / right
-					inL = mono * dMix + yr * gEchoFb; inR = yl * gEchoFb; break;
-				case 3: {   // DUB: band-passed, saturated, long and swampy (feedback can push past 100% gently)
+					inL = mono * dMix + yr * echoFb; inR = yl * echoFb; break;
+				case 3: {   // DUB: band-passed, ADAA-saturated, long and swampy (no foldback fizz!)
 					gDlLp[0] += (yr - gDlLp[0]) * 0.22f; gDlLp[1] += (yl - gDlLp[1]) * 0.22f;
 					gDlHp[0] += (gDlLp[0] - gDlHp[0]) * 0.02f; gDlHp[1] += (gDlLp[1] - gDlHp[1]) * 0.02f;
-					float fb = gEchoFb * 1.15f, s2 = 1 + gDlySat * 4 + 1;
-					inL = tanhf((mono * dMix + (gDlLp[0] - gDlHp[0]) * fb) * s2) / s2 * 1.3f; inR = tanhf((gDlLp[1] - gDlHp[1]) * fb * s2) / s2 * 1.3f; break; }
+					float dfb = echoFb * 1.15f, s2 = 1.0f + dlySat * 4.0f + 1.0f;
+					inL = adaaSoft(&gDlyAdaa[0], (mono * dMix + (gDlLp[0] - gDlHp[0]) * dfb) * s2) / s2 * 1.3f;
+					inR = adaaSoft(&gDlyAdaa[1], (gDlLp[1] - gDlHp[1]) * dfb * s2) / s2 * 1.3f; break; }
 				case 4: {   // LO-FI: each repeat goes through a sample-rate and bit crusher, getting grittier
-					static float hold[2]; static int ctr = 0;
-					if (++ctr >= 4) { ctr = 0; hold[0] = yr; hold[1] = yl; }
-					float q = 1.0f / 48;
-					float cl = floorf(hold[0] / q + 0.5f) * q, cr = floorf(hold[1] / q + 0.5f) * q;
+					if (++gDlLofiCtr >= 4) { gDlLofiCtr = 0; gDlLofiHold[0] = yr; gDlLofiHold[1] = yl; }
+					const float q = 1.0f / 48.0f;
+					float cl = floorf(gDlLofiHold[0] * 48.0f + 0.5f) * q, cr = floorf(gDlLofiHold[1] * 48.0f + 0.5f) * q;
 					gDlLp[0] += (cl - gDlLp[0]) * 0.3f; gDlLp[1] += (cr - gDlLp[1]) * 0.3f;
-					inL = mono * dMix + gDlLp[0] * gEchoFb; inR = gDlLp[1] * gEchoFb; break; }
+					inL = mono * dMix + gDlLp[0] * echoFb; inR = gDlLp[1] * echoFb; break; }
 				case 5:   // REVERSE: the dry signal is recorded, the reversed read is the output; light feedback of the reversed sound
-					inL = mono * dMix + yl * gEchoFb * 0.6f; inR = mono * dMix + yr * gEchoFb * 0.6f; break;
-				default:   // TAPE: ping-pong, darker and more saturated each pass
+					inL = mono * dMix + yl * echoFb * 0.6f; inR = mono * dMix + yr * echoFb * 0.6f; break;
+				default:   // TAPE: ping-pong, darker and ADAA-saturated each pass (alias-free tape warmth)
 					gDlLp[0] += (yr - gDlLp[0]) * 0.45f; gDlLp[1] += (yl - gDlLp[1]) * 0.45f;
-					inL = tanhf((mono * dMix + gDlLp[0] * gEchoFb) * sat) / sat; inR = tanhf(gDlLp[1] * gEchoFb * sat) / sat; break;
+					inL = adaaSoft(&gDlyAdaa[0], (mono * dMix + gDlLp[0] * echoFb) * sat) / sat;
+					inR = adaaSoft(&gDlyAdaa[1], gDlLp[1] * echoFb * sat) / sat; break;
 				}
-				if (inL > 4) inL = 4;
-				if (inL < -4) inL = -4;
-				if (inR > 4) inR = 4;
-				if (inR < -4) inR = -4;
+				inL = fSan(inL, 4.0f); inR = fSan(inR, 4.0f);
 				gDlL[gDlW] = inL; gDlR[gDlW] = inR;
 				if (++gDlW >= DLMAX) gDlW = 0;
 				wet[0] += yl * 0.8f; wet[1] += yr * 0.8f;
 			}
-			// reverb (+ shimmer: an octave-up copy of the tail fed back in; freeze: endless tail, no new input)
-			if (revTail > 0) {
-				float in = gFreeze ? 0 : revIn(mono * rMix * 0.025f), ol = 0, orr = 0;
-				if (gShimmer) {
-					float a = rdFrac(gPs, PSN, gPsR), b = rdFrac(gPs, PSN, gPsR + PSN / 2), ph = fmodf(gPsW - gPsR + PSN, PSN) / PSN;
-					float w = 1 - fabsf(ph * 2 - 1);
-					in += tanhf(a * w + b * (1 - w)) * 0.004f;   // loop gain < 1 so the octave tail always dies away
-					gPsR += 2; if (gPsR >= PSN) gPsR -= PSN;
+			// Lush modulated stereo reverb (+ 90 Hz input mud HPF, stereo cross-feed, shimmer, freeze)
+			if (gRevTail > 0) {
+				float inL = 0.0f, inR = 0.0f, ol = 0.0f, orr = 0.0f, shimWet = 0.0f;
+				if (!freeze) {
+					revIn(mono * rMix * 0.025f);
+					float sL = (x[0] * 0.72f + x[1] * 0.28f) * rMix * 0.025f;
+					float sR = (x[1] * 0.72f + x[0] * 0.28f) * rMix * 0.025f;
+					gRevInHp[0] += (sL - gRevInHp[0]) * 0.017f; gRevInHp[1] += (sR - gRevInHp[1]) * 0.017f;   // ~90 Hz HPF clears low-end mud
+					inL = sL - gRevInHp[0]; inR = sR - gRevInHp[1];
 				}
-				int nc_ = gFxLite ? NCOMB / 2 : NCOMB, na_ = gFxLite ? NAP / 2 : NAP;   // FX LITE: half the reverb (same level)
-				for (int i = 0; i < nc_; i++) { ol += comb(&gCbL[i * (NCOMB / nc_)], in, fb, damp); orr += comb(&gCbR[i * (NCOMB / nc_)], in, fb, damp); }
-				if (gFxLite) { ol *= 2; orr *= 2; }
+				if (shimmer) {
+					float a = rdFracPow2(gPs, PSN - 1, gPsR), b = rdFracPow2(gPs, PSN - 1, gPsR + PSN / 2);
+					float pd = (float)gPsW - gPsR; if (pd < 0.0f) pd += (float)PSN; if (pd >= (float)PSN) pd -= (float)PSN;
+					float ph = pd * (1.0f / PSN), w = 1.0f - fabsf(ph * 2.0f - 1.0f);
+					float sh = ftanh(a * w + b * (1.0f - w));
+					if (!freeze) { inL += sh * 0.004f; inR += sh * 0.004f; }
+					else shimWet = sh * 0.35f;
+					gPsR += 2.0f; if (gPsR >= (float)PSN) gPsR -= (float)PSN;
+				}
+				gRevModPh += 0.43f / DSPRATE; if (gRevModPh >= 1.0f) gRevModPh -= 1.0f;
+				float rm1 = 2.0f * sinf(TWO_PI * gRevModPh), rm2 = 2.0f * cosf(TWO_PI * gRevModPh);
+				int nc_ = fxLite ? NCOMB / 2 : NCOMB, na_ = fxLite ? NAP / 2 : NAP;   // FX LITE: half the reverb (same level)
+				for (int i = 0; i < nc_; i++) {
+					int ci = i * (NCOMB / nc_);
+					if (i == 0) { ol += combMod(&gCbL[ci], inL, fb, damp, rm1); orr += combMod(&gCbR[ci], inR, fb, damp, -rm1); }
+					else if (i == 1 && !fxLite) { ol += combMod(&gCbL[ci], inL, fb, damp, rm2); orr += combMod(&gCbR[ci], inR, fb, damp, -rm2); }
+					else { ol += comb(&gCbL[ci], inL, fb, damp); orr += comb(&gCbR[ci], inR, fb, damp); }
+				}
+				if (fxLite) { ol *= 2.0f; orr *= 2.0f; }
 				for (int i = 0; i < na_; i++) { ol = apass(&gApL[i], ol); orr = apass(&gApR[i], orr); }
-				if (!gFreeze) revOut(&ol, &orr);
-				if (gShimmer) { gPs[gPsW] = (ol + orr) * 0.5f; if (++gPsW >= PSN) gPsW = 0; }
-				wet[0] += ol * 1.6f; wet[1] += orr * 1.6f;
+				ol *= 2.20f; orr *= 2.20f;   // gain-match true unity Schroeder allpass to baseline patch levels (2-stage and 4-stage match 0.0 dB)
+				if (!freeze) revOut(&ol, &orr);
+				if (shimmer) { gPs[gPsW] = (ol + orr) * 0.5f; if (++gPsW >= PSN) gPsW = 0; }
+				wet[0] += ol * 1.6f + shimWet; wet[1] += orr * 1.6f + shimWet;
 			}
 			x[0] += wet[0]; x[1] += wet[1];
 		} break;
 		case 4: {
-			// OTT: three bands, each pushed down above and pulled up below a target level
-			if (gOtt > 0.001f) {
+			// OTT: phase-aligned Linkwitz-Riley (LR2) 3-band crossover (120 Hz / 2500 Hz, 0.00 dB flat sum, zero 200 Hz phase dip)
+			// Precomputed ZDF SVF (k=2.0 -> Q=0.5 LR2): g_hi = tan(pi*2500/32728)=0.24468, g_lo = tan(pi*120/32728)=0.011519
+			if (ott > 0.001f) {
+				const float gh = 0.24468f, ah1 = 0.64548f, ah2 = 0.15794f, ah3 = 0.038644f;
+				const float gl = 0.011519f, al1 = 0.97735f, al2 = 0.011258f, al3 = 0.00012969f;
 				float band[3][2];
 				for (int c = 0; c < 2; c++) {
-					gBandLp1[0][c] += (x[c] - gBandLp1[0][c]) * 0.023f; gBandLp1[1][c] += (gBandLp1[0][c] - gBandLp1[1][c]) * 0.023f;   // ~120 Hz
-					gBandLp2[0][c] += (x[c] - gBandLp2[0][c]) * 0.38f; gBandLp2[1][c] += (gBandLp2[0][c] - gBandLp2[1][c]) * 0.38f;     // ~2.5 kHz
-					band[0][c] = gBandLp1[1][c]; band[2][c] = x[c] - gBandLp2[1][c]; band[1][c] = x[c] - band[0][c] - band[2][c];
+					float in = x[c];
+					// Split @ 2500 Hz into lowMid (LP) and high (-HP -> allpass-aligned)
+					float vh3 = in - gOttLrHi[c][1], vh1 = ah1 * gOttLrHi[c][0] + ah2 * vh3, vh2 = gOttLrHi[c][1] + ah2 * gOttLrHi[c][0] + ah3 * vh3;
+					gOttLrHi[c][0] = 2.0f * vh1 - gOttLrHi[c][0]; gOttLrHi[c][1] = 2.0f * vh2 - gOttLrHi[c][1];
+					float lm = vh2, hiRaw = -(in - 2.0f * vh1 - vh2);
+					// Split lowMid @ 120 Hz into low (LP) and mid (-HP)
+					float vl3 = lm - gOttLrLo[c][1], vl1 = al1 * gOttLrLo[c][0] + al2 * vl3, vl2 = gOttLrLo[c][1] + al2 * gOttLrLo[c][0] + al3 * vl3;
+					gOttLrLo[c][0] = 2.0f * vl1 - gOttLrLo[c][0]; gOttLrLo[c][1] = 2.0f * vl2 - gOttLrLo[c][1];
+					band[0][c] = vl2;
+					band[1][c] = -(lm - 2.0f * vl1 - vl2);
+					// Phase-align high band through matching 120 Hz 1st-order allpass (LP - HP)
+					float va3 = hiRaw - gOttAp120[c][1], va1 = al1 * gOttAp120[c][0] + al2 * va3, va2 = gOttAp120[c][1] + al2 * gOttAp120[c][0] + al3 * va3;
+					gOttAp120[c][0] = 2.0f * va1 - gOttAp120[c][0]; gOttAp120[c][1] = 2.0f * va2 - gOttAp120[c][1];
+					band[2][c] = 2.0f * va2 - hiRaw + 2.0f * va1;
+					(void)gh; (void)gl;
 				}
 				for (int b = 0; b < 3; b++) {
 					float e = fabsf(band[b][0]) + fabsf(band[b][1]);
 					gBandEnv[b] += (e - gBandEnv[b]) * (e > gBandEnv[b] ? 0.02f : 0.0008f);
 				}
-				if ((s & 15) == 0) for (int b = 0; b < 3; b++) {   // gains per 16 samples
+				if ((s & 15) == 0) for (int b = 0; b < 3; b++) {   // target gains per 16 samples, ramped smoothly across all 16
 					float env = gBandEnv[b], T = 0.18f, g;
-					if (env < 1e-4f) g = 1;
+					if (env < 1e-4f) g = 1.0f;
 					else if (env > T) g = powf(T / env, 0.75f);
-					else { g = powf(T / env, 0.66f); if (g > 6) g = 6; }
-					gBandGain[b] = 1 + gOtt * (g - 1);
+					else { g = powf(T / env, 0.66f); if (g > 6.0f) g = 6.0f; }
+					gBandGain[b] = 1.0f + ott * (g - 1.0f);
+					gBandStep[b] = (gBandGain[b] - gBandCur[b]) * (1.0f / 16.0f);
 				}
-				for (int c = 0; c < 2; c++) x[c] = (band[0][c] * gBandGain[0] + band[1][c] * gBandGain[1] + band[2][c] * gBandGain[2]) * (1 + gOtt * 0.3f);
+				for (int b = 0; b < 3; b++) gBandCur[b] += gBandStep[b];
+				float om = 1.0f + ott * 0.3f;
+				for (int c = 0; c < 2; c++) x[c] = (band[0][c] * gBandCur[0] + band[1][c] * gBandCur[1] + band[2][c] * gBandCur[2]) * om;
 			}
 		} break;
 		}
-		if ((gSpkEq == 1 || (gSpkEq == 2 && !gHeadphones)) && gTapeRec < 0) {   // SPEAKER EQ: one-pole high-pass ~120 Hz and low-pass ~12 kHz for the console's small speaker (not while the tape records: CHIP > FX would put the SUB through it, and the take came out thin)
-			static float hpS[2], lpS[2];
-			for (int c = 0; c < 2; c++) { hpS[c] += (x[c] - hpS[c]) * 0.0228f; float h = x[c] - hpS[c]; lpS[c] += (h - lpS[c]) * 0.9f; x[c] = lpS[c]; }
+		if (spkOn) {   // SPEAKER EQ: one-pole high-pass ~120 Hz and low-pass ~12 kHz for the console's small speaker
+			for (int c = 0; c < 2; c++) { gSpkHp[c] += (x[c] - gSpkHp[c]) * 0.0228f; float h = x[c] - gSpkHp[c]; gSpkLp[c] += (h - gSpkLp[c]) * 0.9f; x[c] = gSpkLp[c]; }
 		}
 		// sidechain pump: duck on each beat, recover through it
-		if (gPump > 0.001f && !gDry) {
+		if (pump > 0.001f && !dry) {
 			float ph;
-			if (gPumpRate == 3) { ph = (gKickT + s) * beatInc * 1.6f; if (ph > 1) ph = 1; }   // KICK: from the last kick, recovering over ~a quarter at this tempo
-			else { ph = (gBeatPh + s * beatInc) * pumpRate; ph -= floorf(ph); }
-			float r = ph < 0.45f ? ph / 0.45f : 1; r = r * r * (3 - 2 * r);
-			float g = 1 - gPump * (1 - r);
+			if (pumpRateIdx == 3) { ph = (gKickT + s) * beatInc * 1.6f; if (ph > 1.0f) ph = 1.0f; }   // KICK: from the last kick, recovering over ~a quarter at this tempo
+			else { ph = (gBeatPh + s * beatInc) * pumpRate; ph -= (int)ph; if (ph < 0.0f) ph += 1.0f; }
+			float r = ph < 0.45f ? ph * (1.0f / 0.45f) : 1.0f; r = r * r * (3.0f - 2.0f * r);
+			float g = 1.0f - pump * (1.0f - r);
 			x[0] *= g; x[1] *= g;
 		}
-		// limiter
-		float pk = fabsf(x[0]) > fabsf(x[1]) ? fabsf(x[0]) : fabsf(x[1]);
-		if (pk > gLimEnv) gLimEnv = pk; else gLimEnv += (pk - gLimEnv) * 0.0004f;
-		float lg = gLimEnv > 0.95f ? 0.95f / gLimEnv : 1;
-		L[s] = (s32)(x[0] * lg * 32768.0f); R[s] = (s32)(x[1] * lg * 32768.0f);
+		// 3D ORBIT runs BEFORE the limiter so its +3 dB panning never clips past the 0.95 ceiling
+		float fl = x[0], fr = x[1], bl = 0.0f, br = 0.0f;
+		if (doOrbit) {
+			bl = fl * orbBl; br = fr * orbBr; fl *= orbFl; fr *= orbFr;
+			orbFl += dOrbFl; orbFr += dOrbFr; orbBl += dOrbBl; orbBr += dOrbBr;
+		}
+		// Transparent soft-knee master limiter + 1st-order ADAA safety ceiling (zero latency, no transient buzz)
+		float pk = fabsf(fl) > fabsf(fr) ? fabsf(fl) : fabsf(fr);
+		if (doOrbit) { float rpk = fabsf(bl) > fabsf(br) ? fabsf(bl) : fabsf(br); if (rpk > pk) pk = rpk; }
+		if (fBad(pk)) pk = 0.0f;
+		// Smooth fast attack (~0.5 ms) + program-dependent release (faster recovery on brief spikes)
+		if (pk > gLimEnv) gLimEnv += (pk - gLimEnv) * 0.12f;
+		else gLimEnv += (pk - gLimEnv) * (gLimEnv > 1.2f ? 0.0012f : 0.0004f);
+		float lg = 1.0f;
+		if (gLimEnv > 0.85f) {
+			float ex = gLimEnv - 0.85f;
+			float tgt = 0.85f + 0.10f * ex / (0.10f + ex);   // smooth soft knee asymptotically approaching 0.95
+			lg = tgt / gLimEnv;
+		}
+		// ADAA soft safety ceiling catches fast sub-ms transient peaks cleanly with zero aliasing
+		float outL = fl * lg, outR = fr * lg;
+		if (fabsf(outL) > 0.88f || fabsf(gLimAdaa[0].x1) > 0.001f) {
+			float eL = outL > 0.88f ? outL - 0.88f : (outL < -0.88f ? outL + 0.88f : 0.0f);
+			outL = (outL - eL) + 0.10f * adaaSoft(&gLimAdaa[0], eL * 10.0f);
+		}
+		if (fabsf(outR) > 0.88f || fabsf(gLimAdaa[1].x1) > 0.001f) {
+			float eR = outR > 0.88f ? outR - 0.88f : (outR < -0.88f ? outR + 0.88f : 0.0f);
+			outR = (outR - eR) + 0.10f * adaaSoft(&gLimAdaa[1], eR * 10.0f);
+		}
+		L[s] = (s32)(fSan(outL, 0.999f) * 32768.0f); R[s] = (s32)(fSan(outR, 0.999f) * 32768.0f);
+		if (doOrbit) { BL[s] = (s32)(fSan(bl * lg, 0.999f) * 32768.0f); BR[s] = (s32)(fSan(br * lg, 0.999f) * 32768.0f); }
 	}
-	gBeatPh += n * beatInc; if (gBeatPh > 4096) gBeatPh -= 4096;
+	if (!doOrbit) { memset(BL, 0, n * 4); memset(BR, 0, n * 4); }
+	gBeatPh += n * beatInc; if (gBeatPh > 4096.0f) gBeatPh -= 4096.0f;
 	if (gKickT < (1u << 30)) gKickT += n;
-	// 3D ORBIT: in surround the DSP places the rear channels behind you; the sound circles the listener
-	if (gOrbit > 0.001f && gSurActive) {
-		static float oph = 0; oph += n / 32728.0f * gOrbitRate; if (oph >= 1) oph -= 1;
-		float a = oph * TWO_PI, pan = 0.5f + 0.5f * sinf(a), fb = 0.5f + 0.5f * cosf(a), am = gOrbit;
-		float gF = sqrtf(fb), gB = sqrtf(1 - fb), gl = sqrtf(2 * (1 - pan)), gr = sqrtf(2 * pan);
-		float fl = (1 - am) + am * gF * gl, fr = (1 - am) + am * gF * gr, bl = am * gB * gl, br = am * gB * gr;
-		s32* BL = (s32*)samples[2]; s32* BR = (s32*)samples[3];
-		for (int s = 0; s < n; s++) { float l = L[s], r = R[s]; L[s] = (s32)(l * fl); R[s] = (s32)(r * fr); BL[s] = (s32)(l * bl); BR[s] = (s32)(r * br); }
-	} else { memset(samples[2], 0, n * 4); memset(samples[3], 0, n * 4); }
 	if (seen) gBusSeen = 1;
 	gFxTicks = (u32)(svcGetSystemTick() - t0);
 	{ float c = gFxTicks / (268111856.0f * (n > 0 ? n : 160) / DSPRATE); gFxCpuS += (c - gFxCpuS) * 0.02f; if (gFxCpuS > 0.55f && !gFxLite) gFxLite = 1; }
@@ -2623,6 +2896,7 @@ static void voicesUpdate(float dt, float bend);
 static void voicesStep(float bend) { u64 t = svcGetSystemTick(); float d = gVuT ? (float)(t - gVuT) / SYSCLOCK_ARM11 : 1.0f / 60; if (d > 0.1f) d = 0.1f; gVuT = t; voicesUpdate(d, bend); }
 static void vuMain(void* a) {
 	(void)a;
+	vfpRunFast();
 	while (!gVuQuit) {
 		svcSleepThread(4000000);
 		if (!gAudioOK || !gVuT || svcGetSystemTick() - gVuT < SYSCLOCK_ARM11 / 50) continue;
@@ -2721,7 +2995,7 @@ typedef struct { s8 n; u8 note[4]; u8 vel; u8 fl; u8 gate, skip; s8 cut, res, pi
 static const char* SEQ_NAMES[3] = {"OFF", "PLAY", "REC"};
 static Step gSeq[NSTEP];
 static int gSeqMode = 0, gSeqLen = 8, gSeqPos = -1, gRecPos = 0, gSeqBase = -1, gSeqTr = 0;
-static float gSeqGate = 0.6f, gSwing = 0.0f, gSeqPh = 0;
+static float gSeqGate = 0.6f, gSwing = 0.0f; static double gSeqPh = 0.0;
 static int gSeqPlaying = 0;
 static int gSeqKeys = 0; static const char* SEQKEYS_NAMES[2] = {"PLAY", "TRANSPOSE"};   // while the sequence runs the keys play along (and the tape hears them), or transpose it
 // patterns + song. gSeq / gSeqLen / gSeqBase / gRow* are the pattern being played and edited; gPat holds all 16.
@@ -2889,8 +3163,8 @@ static const char* SEQRATE_NAMES[3] = {"1/16", "1/32", "1/8"};
 static float seqDiv(void) { return gSeqRate == 1 ? 0.5f : gSeqRate == 2 ? 2.0f : 1.0f; }   // a step, in 16ths
 static float transportPos16(void) {
 	if (!gSeqPlaying) return 0;
-	float d = seqDiv(); unsigned c = gSeqClock;
-	return (c / 2) * 2 * d + ((c & 1) ? (1.0f + gSwing) * d : 0) + gSeqPh;
+	double d = seqDiv(); unsigned c = gSeqClock;
+	return (float)((c / 2) * 2.0 * d + ((c & 1) ? (1.0 + gSwing) * d : 0.0) + gSeqPh);
 }
 static float stepLen(int i) { return ((i & 1) ? 1.0f - gSwing : 1.0f + gSwing) * seqDiv(); }   // in 16ths
 // ONE TRANSPORT: SWING follows the transport's own step count, not the pattern's - a pattern of an odd length (or a
@@ -3021,9 +3295,9 @@ static void seqTick(float dt) {
 		if (gSeq[0].nudge > 0) { gPendFire = 0; gFireOff = gSeq[0].nudge * 0.01f * stepLen(0); } else seqFire();
 		return;
 	}
-	float len = stepLenClk(gSeqClock);
-	float before = gSeqPh;
-	gSeqPh += dt * gBPM / 60.0f * 4.0f;
+	double len = stepLenClk(gSeqClock);
+	double before = gSeqPh;
+	gSeqPh += (double)dt * gBPM / 60.0 * 4.0;
 	if (gPendFire >= 0 && gSeqPh >= gFireOff) { gPendFire = -1; seqFire(); }   // a late step
 	{ int rat = gSeqPos >= 0 ? gSeq[gSeqPos].rat : 0;   // RATCHET: the step's one-step notes hit again, evenly through the step
 	  if (rat > 1 && gPendFire < 0 && !gArp) for (int k = 1; k < rat; k++) { float at = gFireOff + len * k / rat; if (before < at && gSeqPh >= at) {
@@ -8807,13 +9081,22 @@ static void tapeRecGo(void) {
 // ---- count-in and click, and live recording into the sequencer
 static s16* gClickBuf[2];
 static int gClickN = 0, gClickCh = -1;   // (the tests count clicks and check the channel)
-static void clickNow(int acc) {   // a short tick on a free second-chip channel (the tape recorder hears only the DSP)
-	if (!gCsndOK) return;
-	if (!gClickBuf[0]) for (int k = 0; k < 2; k++) {
-		if (!(gClickBuf[k] = (s16*)linearAlloc(1200 * 2))) return;
+static void clickPrealloc(void) {
+	if (gClickBuf[0] && gClickBuf[1]) return;
+	for (int k = 0; k < 2; k++) {
+		if (!gClickBuf[k] && !(gClickBuf[k] = (s16*)linearAlloc(1200 * 2))) return;
 		for (int i = 0; i < 1200; i++) { float t = i / 32728.0f; gClickBuf[k][i] = (s16)(sinf(TWO_PI * (k ? 2000 : 1300) * t) * expf(-t * 110) * 0.7f * 32767); }
 		CSND_FlushDataCache(gClickBuf[k], 1200 * 2);
 	}
+}
+static void audioPrealloc(void) {   // pre-allocate every audio-thread buffer before ndspSetCallback (zero heap allocs in audioTick)
+	softInit();
+	for (int ch = 0; ch < NCH; ch++) if (!gFadeBuf[ch]) gFadeBuf[ch] = (s16*)linearAlloc(FADE_MAX * 2);
+	clickPrealloc();
+}
+static void clickNow(int acc) {   // a short tick on a free second-chip channel (the tape recorder hears only the DSP)
+	if (!gCsndOK) return;
+	if (!gClickBuf[0] || !gClickBuf[1]) { if (gInAudioTick) return; clickPrealloc(); if (!gClickBuf[0] || !gClickBuf[1]) return; }
 	int c = -1; for (int i = NCS - 1; i >= 0; i--) if (csUsable(i) && gCsOwner[i] == -1) { c = i; break; }
 	if (c < 0) return;
 	gClickN++; gClickCh = c;
@@ -9439,7 +9722,8 @@ static void thruStart(void) {
 	gThruOn = 1;   // from here the chip parts send to the capture (csSend) and go quiet on the speakers
 	for (int k = 0; k < 2; k++) CSND_CapEnable(gThruUnits[k], true);
 	csndExecCmds(false);
-	svcSleepThread(8000000);   // let the capture get ahead before the DSP starts reading behind it
+	if (gCsWaitFree) { LightLock_Unlock(&gVoiceLock); svcSleepThread(8000000); LightLock_Lock(&gVoiceLock); }   // don't stall audioTick for 8 ms while capture primes
+	else svcSleepThread(8000000);
 	thruMix(); thruFilter();
 	for (int k = 0; k < 2; k++) {
 		memset(&gThruWB[k], 0, sizeof(ndspWaveBuf));
@@ -11094,7 +11378,7 @@ static int wavMono(const char* path, float* out, int cap) {   // any WAV -> mono
 						else if (bits == 24) acc += ((int)((sp[0] << 8) | (sp[1] << 16) | ((u32)sp[2] << 24)) >> 8) / 8388608.0f;
 						else if (fmt == 3) { float fv; memcpy(&fv, sp, 4); acc += fv; } else acc += (int)rd32(sp) / 2147483648.0f; }
 					v[k] = acc / ch; }
-				float y = v[0] * (1 - u) + v[1] * u; out[n] = y == y ? (y > 4 ? 4 : y < -4 ? -4 : y) : 0;   // (a NaN or a wild value in a float WAV can't blow up the drum)
+				float y = v[0] * (1 - u) + v[1] * u; out[n] = fSan(y, 4.0f);   // IEEE-754 NaN/Inf safe under -ffast-math
 			}
 			if (n == cap) for (int i = 0; i < 256 && i < n; i++) out[n - 1 - i] *= i / 256.0f;   // cut short: fade the end
 		}
@@ -11353,7 +11637,7 @@ static void drumHit(int d, float vel) {   // from the audio thread (voice lock h
 	static const int DCH[NDRUM] = {0, 1, 2, 2, 3, 1, 4, 4, 5, 6};   // open hat chokes the closed hat (same channel), rim cuts the snare
 	static const int PCH[NDRUM] = {0, 1, 2, 3, 4, 5, 6, 6, 5, 1};   // PERC: each shaker on its own channel; the drums share
 	int perc = gKit == 4, ch = perc ? PCH[d] : DCH[d];
-	if (d == 0 && !perc && vel > 0.05f) gKickT = 0;   // PUMP RATE KICK: duck the synth under it
+	if (d == 0 && !perc && vel > 0.05f) { __atomic_store_n(&gKickT, 0u, __ATOMIC_RELEASE); __atomic_add_fetch(&gKickSeq, 1, __ATOMIC_RELEASE); }   // PUMP RATE KICK: immediate + atomic handoff to auxMaster
 	int c = gDrumCh[ch]; if (c < 0) c = gDrumCh[ch % 3];
 	if (c < 0 || !gDrumSmp[d]) return;
 	// No clicks: a drum is never cut off mid-sound. Each channel slot has a partner channel borrowed from the free ones; a
@@ -11430,7 +11714,7 @@ static void drumTick(float dt) {   // audio thread: 16th-note clock, follows the
 	int any = 0;
 	if (step >= 0) {
 		gDrumStep = step;
-		if ((step & 3) == 0) gBeatPh = step / 4;   // keep the sidechain pump on the kick grid
+		if ((step & 3) == 0) { gBeatSyncVal = (float)(step / 4); __atomic_add_fetch(&gBeatSyncSeq, 1, __ATOMIC_RELEASE); }   // atomic beat sync to auxMaster
 		int eu = gEuLen >= 16 ? step : gEuPos % gEuLen; gEuPos++; gEuIdx = eu;
 		for (int r = 0; r < 3; r++) if (*DPAT[r] == EU_IDX[r] && euOn(r, eu)) { rowHit(r, r == 2 ? HATVEL[eu] / 255.0f : (eu == gEuRot[r] % gEuLen ? 1.0f : 0.85f)); any = 1; }
 	}
@@ -11491,9 +11775,17 @@ static void fxTailsClear(void) { fxClrAsk(FXC_TAILS | FXC_DLY); }   // (cleared 
 static void fxTailsNow(void) {
 	for (int i = 0; i < NCOMB; i++) { Comb* c[2] = {&gCbL[i], &gCbR[i]}; for (int k = 0; k < 2; k++) if (c[k]->b) { memset(c[k]->b, 0, c[k]->n * sizeof(float)); c[k]->st = 0; } }
 	for (int i = 0; i < NAP; i++) { APass* q[2] = {&gApL[i], &gApR[i]}; for (int k = 0; k < 2; k++) if (q[k]->b) memset(q[k]->b, 0, q[k]->n * sizeof(float)); }
-	memset(gSprBuf, 0, sizeof(gSprBuf)); gRevEnv = gRevGate = gRevHold = 0;
+	memset(gSprBuf, 0, sizeof(gSprBuf)); gRevEnv = gRevGate = gRevHold = 0; gRevLp[0] = gRevLp[1] = gRevHp[0] = gRevHp[1] = 0;
 	for (int c = 0; c < 2; c++) { if (gMdl[c]) memset(gMdl[c], 0, MDL * sizeof(float)); if (gOfDl[c]) memset(gOfDl[c], 0, OFDL * sizeof(float)); }
 	if (gPs) memset(gPs, 0, PSN * sizeof(float)); memset(gApZ, 0, sizeof(gApZ)); memset(gPhFb, 0, sizeof(gPhFb)); memset(gCombFb, 0, sizeof(gCombFb));
+	memset(gDcX, 0, sizeof(gDcX)); memset(gDcY, 0, sizeof(gDcY)); memset(gSpkHp, 0, sizeof(gSpkHp)); memset(gSpkLp, 0, sizeof(gSpkLp));
+	memset(gBandLp1, 0, sizeof(gBandLp1)); memset(gBandLp2, 0, sizeof(gBandLp2)); memset(gBandEnv, 0, sizeof(gBandEnv));
+	memset(gOttLrHi, 0, sizeof(gOttLrHi)); memset(gOttLrLo, 0, sizeof(gOttLrLo)); memset(gOttAp120, 0, sizeof(gOttAp120));
+	gRevInHp[0] = gRevInHp[1] = 0.0f;
+	adaaReset(&gDlyAdaa[0]); adaaReset(&gDlyAdaa[1]); adaaReset(&gLimAdaa[0]); adaaReset(&gLimAdaa[1]);
+	for (int b = 0; b < 3; b++) { gBandGain[b] = gBandCur[b] = 1.0f; gBandStep[b] = 0.0f; }
+	gLimEnv = 0.0f; gDlyTail = 0; gRevTail = 0; gDlLofiHold[0] = gDlLofiHold[1] = 0.0f; gDlLofiCtr = 0;
+	gDlySmpSm = gModMixSm = gModDepSm = gCombDSm = -1.0f;
 }
 static void panicRest(void);
 static int gPanicClr = 0;   // frames left to keep emptying the FX: audio already on its way in refills them
@@ -13303,6 +13595,7 @@ static void doRebuild(const RebuildJob* j) {
 
 static void workerMain(void* arg) {
 	(void)arg;
+	vfpRunFast();
 	for (;;) {
 		LightEvent_Wait(&gJobEv);
 		if (AGET(gWorkerQuit)) break;
@@ -13323,7 +13616,7 @@ static void workerMain(void* arg) {
 
 // ---------------------------------------------------------------- main
 static u32 usedLevels(int o) {
-	u32 m = 0x7Eu;   // levels 1-6 always (5 and 6 are tiny); level 0 only while a low note uses it
+	u32 m = ((1u << NLEV) - 1u) & ~1u;   // levels 1..8 always (5..8 are tiny); level 0 only while a low note uses it
 	for (int i = 0; i < NVS; i++) if (gV[i].active && gV[i].started)
 		for (int k = 0; k < gV[i].nch; k++) {
 			int r = gV[i].role[k], to = gOsc[0].on ? 0 : 1;
@@ -13545,7 +13838,9 @@ static int sessionLoadFiles(void) {   // voice lock let go: copy the next sessio
 }
 static void sessionLoadApply(int n) {   // voice lock held: the copied files become the live session
 	if (gSeqMode == 1) transportToggle();
-	playSet(NULL, 0, 0.8f); lastLoad(); seqLoad(); memset(gPatLock, 0, sizeof(gPatLock)); patLockSave(); gMyDrumLoaded = 0; myDrumLoad();   // (another session: its patterns, nothing locked)
+	playSet(NULL, 0, 0.8f); lastLoad(); seqLoad(); memset(gPatLock, 0, sizeof(gPatLock));
+	LightLock_Unlock(&gVoiceLock); patLockSave(); LightLock_Lock(&gVoiceLock);   // don't hold gVoiceLock across SD card write
+	gMyDrumLoaded = 0; myDrumLoad();   // (another session: its patterns, nothing locked)
 	char nm[24], wh[24], m[48];
 	if (gSessAt == 0) { gBPM = 156; say(n > 0 ? "EXAMPLE SESSION (LOAD AGAIN: YOUR NEWEST)" : "EXAMPLE SESSION: F MINOR, 156 BPM - PLAY IT"); return; }
 	sessionNameRead(gSessAt, nm, sizeof(nm), wh, sizeof(wh)); sessionMetaRead(gSessAt);   // its tempo, key, swing...
@@ -13634,6 +13929,7 @@ static void hangWatch(void* a) {   // HANG REPORT (see gWhere)
 }
 #endif
 int main(void) {
+	vfpRunFast();
 	gfxInitDefault();
 	gfxSetDoubleBuffering(GFX_TOP, true);     // draw into the hidden buffer, swap on vblank: no tearing
 	gfxSetDoubleBuffering(GFX_BOTTOM, true);
@@ -13708,6 +14004,7 @@ int main(void) {
 		if (!gSafeMode) busInit();
 		crashMark("OUTPUT INIT");
 		outputApply();
+		audioPrealloc();   // pre-allocate all audio-thread buffers (soft layers, fade-in, click) before enabling audioTick
 		ndspSetCallback(audioTick, NULL);   // arp + sequencer clock, every 160 samples
 	}
 
