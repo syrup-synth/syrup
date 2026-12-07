@@ -7,6 +7,7 @@ static void loadFont(void) {
 	if (!f) { printf("FAIL: default_font.bin missing\n"); exit(2); }
 	if (fread(FONT, 1, 2048, f) != 2048) { printf("FAIL: font short\n"); exit(2); }
 	fclose(f);
+	gUlm = 0;   // classic tests start in CLASSIC layout; test_ulm explicitly tests ULM (the default)
 }
 static void rotFb(const u8* fb, int w, u8* o) { for (int x = 0; x < w; x++) for (int y = 0; y < 240; y++) { const u8* p = fb + (x * 240 + (239 - y)) * 3; u8* q = o + (y * w + x) * 3; q[0] = p[2]; q[1] = p[1]; q[2] = p[0]; } }
 static void shotTop(const char* fn) { static u8 T[400 * 240 * 3]; rotFb(TOPFB, 400, T); FILE* f = fopen(fn, "wb"); fprintf(f, "P6 400 240 255\n"); fwrite(T, 1, sizeof T, f); fclose(f); }

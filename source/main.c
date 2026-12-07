@@ -155,7 +155,7 @@ static const int VTH[] = {20, 21, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 
 static int thSlot(int t) { for (int i = 0; i < NVTH; i++) if (VTH[i] == t) return i; return 0; }
 static int thStep(int t, int d) { return VTH[(thSlot(t) + NVTH + d) % NVTH]; }
 static int gTheme = TH_SYRUP,   /* SYRUP: the default look */ gScan = 0, gBright = 0;
-static int gUlm = 0;   // LAYOUT: 0 CLASSIC, 1 ULM (Butter's interface: a column of sections down the left, tabs, sliders, a page bar)
+static int gUlm = 1;   // LAYOUT: 0 CLASSIC, 1 ULM (Butter's interface: a column of sections down the left, tabs, sliders, a page bar)
 static const char* LAYOUT_NAMES[2] = {"CLASSIC", "ULM"};   // gBright: screen brightness 1..5, 0 = leave the system setting
 static const char* BRIGHT_NAMES[6] = {"SYSTEM", "1 DIM", "2", "3", "4", "5 BRIGHT"};
    // graphics-chip visuals (see visFrame); off by default while being tested on hardware
@@ -8235,14 +8235,37 @@ static s8 gUlClipPlay[8] = {0, -1, -1, -1, -1, -1, -1, -1};   // currently launc
 static s8 gUlClipQ[8] = {-2, -2, -2, -2, -2, -2, -2, -2};     // queued for next bar (-2 = none, -1 = stop, 0..7 = slot)
 static int gUlClipBank = 0, gUlClipCol = 0, gUlClipRow = 0;   // bank 0 = S1-4, 1 = S5-8; cursor col 0..8, row 0..4
 static volatile int gUlClipDirty = 0;
-static void tapeVol(int t); static int gTpHave[4], gTpMute[4];
-static float gUlPopT = 0; static char gUlPopName[24], gUlPopVal[16];   // top-screen pop-up for ROLL/CLIP
+static void tapeVol(int t); static int gTpHave[4], gTpMute[4]; static float gTpLevel[4];
+static void drumHit(int d, float vel); static void drumCellSet(int r, int i, int on); static int drumMutate(float amt);
+static int gDgPg, gDrumStep, gDrumSaveDue;
+// Stage 5: SEQ > DRUM, KEYS, MIX state
+static int gUlDrBank = 0, gUlDrRow = 0, gUlDrStep = 0, gUlDrPaint = -1;
+static int gUlKeyNote = -1, gUlKeyDrag = 0, gUlKeySl = -1;   // gUlKeyDrag: 1 XY pad, 2 KEYS sliders (GLIDE/VEL/BEND), 3 piano keys
+static float gUlKeyVel = 0.85f, gUlKeyVelTouch = 0.85f;
+static int gUlOctCur = 0, gUlOctReq = 0, gUlLatchReq = 0;
+static int gUlMixPg = 0, gUlMixDrag = -1, gUlMixSel = 0;   // MixPg: 0 PARTS (SYN/CHD/BAS/DRM/MSTR), 1 TAPE (T1-T4/MSTR)
+// Stage 6: MOD (LFO, ENV, MATRIX, MACRO, MOTION) state
+static int gUlModTab = 0, gUlModPg = 0, gUlModDrag = -1, gUlMatSlot = 0, gUlMotPrevI = -1;
+static float gUlPopT = 0; static char gUlPopName[24], gUlPopVal[16];   // top-screen pop-up for ROLL/CLIP/DRUM/KEYS/MIX/MOD
 static void ulPop(const char* nm, const char* vl) { snprintf(gUlPopName, sizeof(gUlPopName), "%.20s", nm); snprintf(gUlPopVal, sizeof(gUlPopVal), "%.10s", vl); gUlPopT = 0.65f; }
 static const char* partLine(void); static int partBassNote(int deg, char c);
 static void liveRecToggle(void); static int ulmRecLit(void);
-static int ulmOn(void) { int p = gCurPage; return gUlm && !gPads && !gMixOn && !gAddEdit && gVoiceMode < 3 && ((p >= 1 && p <= 4) || p == 10 || (p == 7 && !gPatView && gSeqPart != 1 && (gUlSeqTab == 0 || gUlSeqTab == 2))); }
-static int ulmSec(void) { return gCurPage == 10 ? 2 : gCurPage == 7 ? 3 : 0; }   // 0 SND, 2 FX, 3 SEQ
+static int ulmOn(void) {
+	int p = gCurPage;
+	if (!gUlm || gPads || gAddEdit || gVoiceMode >= 3) return 0;
+	if (gMixOn) return 1;
+	return (p >= 1 && p <= 6) || p == 10 || p == 11 || (p == 7 && !gPatView && gSeqPart != 1);
+}
+static int ulmSec(void) {
+	if (gMixOn) return 3;
+	if (gCurPage == 5) return 1;
+	if (gCurPage == 10) return 2;
+	if (gCurPage == 6 || (gCurPage == 7 && gUlSeqTab == 3)) return 4;
+	if (gCurPage == 7 || gCurPage == 11) return 3;
+	return 0;
+}   // 0 SND, 1 MOD, 2 FX, 3 SEQ, 4 KEYS
 static void ulText(int cx, int y, const char* t, const u8* c) { text(cx - (int)strlen(t) * 4, y, t, 1, c[0], c[1], c[2]); }
+static void ulNoteName(int m, char* o) { snprintf(o, 6, "%s%d", NOTE_NAMES[m % 12], m / 12 - 1); }
 static void ulBtn(int x, int y, int w, int h, const char* t, int on) {   // a dark key; the lit one underlined in the accent
 	rectP(x, y, w, h, UC_EDGE); rectP(x + 1, y + 1, w - 2, h - 2, UC_BTN);
 	if (on) rectP(x + 1, y + h - 3, w - 2, 2, UC_ACC);
@@ -8250,8 +8273,11 @@ static void ulBtn(int x, int y, int w, int h, const char* t, int on) {   // a da
 }
 typedef struct { const PnlSub* s; int from, n; const char* name; } UlPage;
 static int ulmTab(void) {   // the tab that's lit
+	if (gMixOn) return 4;
+	if (ulmSec() == 1) return gUlModTab % 5;
 	if (ulmSec() == 2) return gPnlSub[2] % 5;
-	if (ulmSec() == 3) return gUlSeqTab % 5;
+	if (ulmSec() == 4) return 3;
+	if (ulmSec() == 3) return gCurPage == 11 ? 1 : gUlSeqTab % 5;
 	return gCurPage <= 3 ? gCurPage - 1 : (gPnlSub[1] & 3) ? 4 : 3;
 }
 static int ulmRollSnapSteps(void) { static const int SS[4] = {1, 2, 4, 8}; return SS[gUlSnap & 3]; }
@@ -8831,6 +8857,597 @@ static void drawUlmTopClip(void) {   // top screen for SEQ > CLIP: bar countdown
 		}
 	}
 }
+// ---- Stage 5A: SEQ > DRUM (the drum grid in the ULM frame)
+static const char* UL_DRN[10] = {"KCK", "SNR", "CHH", "OHH", "CLP", "RIM", "LTM", "HTM", "BEL", "CRS"};
+static void drawUlmDrumBody(void) {
+	// Choices / actions strip (y=26..44): KIT, BEAT, MUTATE, CLR
+	const int CY = 26, CH = 18;
+	char kb[16], bb[16];
+	snprintf(kb, sizeof(kb), "K:%.4s", KIT_NAMES[gKit % NKIT]);
+	snprintf(bb, sizeof(bb), "B:%02d", gBeatSel + 1);
+	ulBtn(UL_X0 + 1, CY, 70, CH, kb, 0);
+	ulBtn(UL_X0 + 73, CY, 62, CH, bb, 0);
+	ulBtn(UL_X0 + 137, CY, 68, CH, "MUTATE", 0);
+	ulBtn(UL_X0 + 207, CY, 64, CH, gDrums ? "ON" : "OFF", gDrums);
+	// 8 visible drum rows x 16 steps (bank 0: 0..7 KCK..HTM; bank 1: 2..9 CHH..CRS)
+	const int GY = 47, RH = 20, NW = 40, GX = UL_X0 + NW + 2, CW = 14;
+	int r0 = gUlDrBank ? 2 : 0, p0 = (gDgPg & 3) * 16;
+	int curStep = gSeqPlaying ? (gSeqPos & 63) : (gDrums ? gDrumStep : -1);
+	for (int rr = 0; rr < 8; rr++) {
+		int r = r0 + rr, y = GY + rr * RH;
+		int selR = (r == gUlDrRow);
+		rectP(UL_X0, y, NW, RH - 2, selR ? UC_ACC : UC_EDGE);
+		rectP(UL_X0 + 1, y + 1, NW - 2, RH - 4, selR ? UC_ACC : UC_BTN);
+		ulText(UL_X0 + NW / 2, y + 5, UL_DRN[r], selR ? UC_INK : UC_HI);
+		for (int i = 0; i < 16; i++) {
+			int st = p0 + i, x = GX + i * CW;
+			int on = drumCellOn(r, st), head = (curStep == st);
+			int bg = ((i >> 2) & 1) ? 0 : 1;
+			rectP(x, y, CW - 1, RH - 2, head ? UC_HI : on ? UC_ACC : bg ? UC_RAIL : UC_BTN);
+			if (on) rectP(x + 1, y + 1, CW - 3, RH - 4, UC_ACC);
+			if (head && !on) outlineP(x, y, CW - 1, RH - 2, UC_HI);
+			if (r == gUlDrRow && i == (gUlDrStep & 15)) outlineP(x, y, CW - 1, RH - 2, UC_HI);
+		}
+	}
+	// Page bar: B1..B4 (64 steps) + 9-10 bank toggle
+	rectP(UL_RAIL, UL_BAR_Y, 320 - UL_RAIL, 1, UC_LINE);
+	for (int b = 0; b < 4; b++) {
+		char bl[6]; snprintf(bl, sizeof(bl), "BAR %d", b + 1);
+		ulBtn(UL_X0 + 2 + b * 52, UL_BAR_Y + 3, 48, 20, bl, (gDgPg & 3) == b);
+	}
+	ulBtn(UL_X0 + 210, UL_BAR_Y + 3, 60, 20, gUlDrBank ? "HI 9+" : "LO 1-8", gUlDrBank);
+}
+static int ulmDrumTouch(int x, int y, int press, int release) {
+	if (release) { gUlDrPaint = -1; return 0; }
+	const int CY = 26, CH = 18, GY = 47, RH = 20, NW = 40, GX = UL_X0 + NW + 2, CW = 14;
+	int r0 = gUlDrBank ? 2 : 0, p0 = (gDgPg & 3) * 16;
+	if (gUlDrPaint >= 0) {
+		if (y >= GY && y < GY + 8 * RH && x >= GX && x < GX + 16 * CW) {
+			int rr = (y - GY) / RH, i = (x - GX) / CW, r = r0 + rr, st = p0 + i;
+			if (drumCellOn(r, st) != gUlDrPaint) {
+				drumCellSet(r, st, gUlDrPaint); gDrumSaveDue = 1;
+				if (gUlDrPaint && !gDrums) { gDrums = 1; drumsChanged(); }
+				return 1;
+			}
+		}
+		return 0;
+	}
+	if (!press) return 0;
+	if (y >= UL_BAR_Y) {
+		if (x >= UL_X0 + 210) { gUlDrBank ^= 1; return 1; }
+		int b = (x - UL_X0) / 52; if (b >= 0 && b < 4) { gDgPg = b; return 1; }
+		return 0;
+	}
+	if (y >= CY && y < CY + CH && x >= UL_X0) {
+		if (x < UL_X0 + 72) {
+			gKit = (gKit + 1) % NKIT; gDrumWant = gKit + 100; gDrumSaveDue = 1;
+			ulPop("KIT", KIT_NAMES[gKit]); return 1;
+		} else if (x < UL_X0 + 136) {
+			gBeatSel = (gBeatSel + 1) % NBEAT_; beatPaste(gBeatSel);
+			if (!gDrums) { gDrums = 1; drumsChanged(); }
+			ulPop("BEAT", BEAT_NAMES_[gBeatSel]); return 1;
+		} else if (x < UL_X0 + 206) {
+			int ch = drumMutate(0.25f); char b[12]; snprintf(b, sizeof(b), "%d CHG", ch); ulPop("MUTATE", b); return 1;
+		} else {
+			gDrums = !gDrums; drumsChanged(); ulPop("DRUMS", gDrums ? "ON" : "OFF"); return 1;
+		}
+	}
+	if (y >= GY && y < GY + 8 * RH && x >= UL_X0) {
+		int rr = (y - GY) / RH, r = r0 + rr;
+		if (x < GX) {
+			gUlDrRow = r;
+			if (gCsndOK) { drumHit(r, 0.85f); csndExecCmds(false); }
+			return 1;
+		}
+		int i = (x - GX) / CW; if (i < 0 || i >= 16) return 0;
+		int st = p0 + i;
+		gUlDrRow = r; gUlDrStep = i;
+		drumGridMark();
+		gUlDrPaint = !drumCellOn(r, st);
+		drumCellSet(r, st, gUlDrPaint); gDrumSaveDue = 1;
+		if (gUlDrPaint && !gDrums) { gDrums = 1; drumsChanged(); }
+		if (gUlDrPaint && !gSeqPlaying && gCsndOK) { drumHit(r, 0.85f); csndExecCmds(false); }
+		return 1;
+	}
+	return 0;
+}
+static int ulmDrumInput(u32* kDown, int* topDirty, int* botDirty) {
+	int dirty = 0, p0 = (gDgPg & 3) * 16;
+	if (*kDown & KEY_DLEFT) { gUlDrStep = (gUlDrStep + 15) & 15; dirty = 1; }
+	if (*kDown & KEY_DRIGHT) { gUlDrStep = (gUlDrStep + 1) & 15; dirty = 1; }
+	if (*kDown & KEY_DUP) { gUlDrRow = (gUlDrRow + 9) % 10; gUlDrBank = gUlDrRow >= 8 ? 1 : (gUlDrRow < 2 ? 0 : gUlDrBank); dirty = 1; }
+	if (*kDown & KEY_DDOWN) { gUlDrRow = (gUlDrRow + 1) % 10; gUlDrBank = gUlDrRow >= 8 ? 1 : (gUlDrRow < 2 ? 0 : gUlDrBank); dirty = 1; }
+	if (*kDown & KEY_L) { gDgPg = (gDgPg + 3) & 3; dirty = 1; }
+	if (*kDown & KEY_R) { gDgPg = (gDgPg + 1) & 3; dirty = 1; }
+	if (*kDown & KEY_A) {
+		drumGridMark(); int on = !drumCellOn(gUlDrRow, p0 + gUlDrStep);
+		drumCellSet(gUlDrRow, p0 + gUlDrStep, on); gDrumSaveDue = 1;
+		if (on && !gDrums) { gDrums = 1; drumsChanged(); }
+		if (on && !gSeqPlaying && gCsndOK) { drumHit(gUlDrRow, 0.85f); csndExecCmds(false); }
+		dirty = 1;
+	}
+	if (*kDown & KEY_B) { drumGridMark(); drumCellSet(gUlDrRow, p0 + gUlDrStep, 0); gDrumSaveDue = 1; dirty = 1; }
+	*kDown &= ~(KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT | KEY_A | KEY_B | KEY_L | KEY_R);
+	if (dirty) { *topDirty = 1; *botDirty = 1; }
+	return dirty;
+}
+static void drawUlmTopDrum(void) {   // top screen for SEQ > DRUM: all 10 drum rows x 16 steps + live playhead
+	const int X0 = 8, NW = 32, GX = X0 + NW + 2, CW = 16, GY = 38, RH = 19;
+	int p0 = (gDgPg & 3) * 16, curStep = gSeqPlaying ? (gSeqPos & 63) : (gDrums ? gDrumStep : -1);
+	rectP(GX, 24, 16 * CW, 11, UC_BTN);
+	for (int b = 0; b < 4; b++) {
+		int bx = GX + b * 4 * CW; if (b) rectP(bx, 24, 1, 11, UC_LINE);
+		char lb[6]; snprintf(lb, sizeof(lb), "%d.%d", (gDgPg & 3) + 1, b + 1);
+		text(bx + 3, 26, lb, 1, RGB3(curStep >= p0 + b * 4 && curStep < p0 + (b + 1) * 4 ? UC_ACC : UC_DIM));
+	}
+	for (int r = 0; r < 10; r++) {
+		int y = GY + r * RH, sel = r == gUlDrRow;
+		text(X0, y + 5, UL_DRN[r], 1, RGB3(sel ? UC_ACC : UC_TXT));
+		for (int i = 0; i < 16; i++) {
+			int st = p0 + i, x = GX + i * CW, on = drumCellOn(r, st), head = (curStep == st);
+			rectP(x, y, CW - 2, RH - 3, on ? UC_ACC : ((i >> 2) & 1) ? UC_BTN : UC_RAIL);
+			if (head) outlineP(x, y, CW - 2, RH - 3, UC_HI);
+		}
+	}
+}
+// ---- Stage 5B: KEYS (the keyboard lives ONLY here in ULM: XY pad, chord/oct/latch/glide/vel/bend, and the keys)
+static int ulmKeysNoteAt(int x, int y, int base) {
+	const int KX = UL_X0, KY = 136, KW = UL_W, KH = 100;
+	if (x < KX || x >= KX + KW || y < KY || y >= KY + KH) return -1;
+	if (gScale > 0) {
+		int deg = (x - KX) * 8 / KW; if (deg < 0) deg = 0; if (deg > 7) deg = 7;
+		return scaleNote(base + gRoot, deg);
+	}
+	// Black keys (C# D# F# G# A#) in upper 58 px
+	static const int BPOS[5] = {1, 2, 4, 5, 6}, BOFF[5] = {1, 3, 6, 8, 10};
+	if (y < KY + 58) {
+		for (int i = 0; i < 5; i++) {
+			int cx = KX + BPOS[i] * 34;
+			if (x >= cx - 11 && x < cx + 11) return base + BOFF[i];
+		}
+	}
+	static const int WOFF[8] = {0, 2, 4, 5, 7, 9, 11, 12};
+	int wi = (x - KX) / 34; if (wi < 0) wi = 0; if (wi > 7) wi = 7;
+	return base + WOFF[wi];
+}
+static void drawUlmKeysBody(void) {
+	int base = 48 + 12 * gUlOctCur;
+	// Upper-left: XY PAD (x=44..168, y=27..131)
+	const int XYX = UL_X0, XYY = 27, XYW = 124, XYH = 104;
+	outlineP(XYX, XYY, XYW, XYH, UC_ACC);
+	rectP(XYX + 1, XYY + 1, XYW - 2, XYH - 2, UC_BTN);
+	rectP(XYX + XYW / 2, XYY + 2, 1, XYH - 4, UC_LINE);
+	rectP(XYX + 2, XYY + XYH / 2, XYW - 4, 1, UC_LINE);
+	float* xp = NULL; float* yp = NULL; int xd = -1, yd = -1; xyAxes(&xp, &yp, &xd, &yd);
+	float tx = xp ? xyNorm(xp) : 0.5f, ty = yp ? xyNorm(yp) : 0.5f;
+	int px = XYX + 6 + (int)(tx * (XYW - 12)), py = XYY + XYH - 6 - (int)(ty * (XYH - 12));
+	rectP(px - 4, py - 4, 9, 9, UC_ACC); rectP(px - 2, py - 2, 5, 5, UC_HI);
+	text(XYX + 4, XYY + 4, "XY", 1, RGB3(UC_ACC));
+	{ char ml[8]; snprintf(ml, sizeof(ml), "M%d", gXyMode + 1); text(XYX + XYW - 20, XYY + 4, ml, 1, RGB3(UC_DIM)); }
+	// Upper-right: OCT - / OCT / OCT + / LATCH, CHORD / SCALE, and 3 vertical sliders (GLIDE, VEL, BEND)
+	const int RX = 172, RW = 144;
+	char oc[8]; snprintf(oc, sizeof(oc), "C%d", base / 12 - 1);
+	ulBtn(RX, 27, 28, 20, "-", 0);
+	ulBtn(RX + 30, 27, 32, 20, oc, 0);
+	ulBtn(RX + 64, 27, 28, 20, "+", 0);
+	ulBtn(RX + 94, 27, 50, 20, "LATCH", gLatchShow);
+	{ char ch[10], sc[10]; snprintf(ch, sizeof(ch), "%.6s", gChord ? CHORD_NAMES[gChord] : "CHRD-");
+	  snprintf(sc, sizeof(sc), "%.6s", gScale ? SCALE_NAMES[gScale] : "CHROM");
+	  ulBtn(RX, 50, 70, 20, ch, gChord > 0); ulBtn(RX + 74, 50, 70, 20, sc, gScale > 0); }
+	// 3 thick vertical sliders: GLIDE, VEL, BEND (y=73..131)
+	outlineP(RX, 73, RW, 58, UC_ACC);
+	static const char* KL[3] = {"GLD", "VEL", "BND"};
+	for (int i = 0; i < 3; i++) {
+		int sw = RW / 3, cx = RX + i * sw + sw / 2, top = 84, bot = 115, hot = (gUlKeyDrag == 2 && gUlKeySl == i);
+		float t = i == 0 ? gGlide : i == 1 ? gUlKeyVel : gBendRange / 12.0f;
+		if (t < 0) t = 0; if (t > 1) t = 1;
+		char v[8];
+		if (i == 0) snprintf(v, sizeof(v), "%d", (int)(gGlide * 100 + 0.5f));
+		else if (i == 1) snprintf(v, sizeof(v), "%d", (int)(gUlKeyVel * 127 + 0.5f));
+		else snprintf(v, sizeof(v), "%dST", gBendRange);
+		ulText(cx, 75, v, hot ? UC_ACC : UC_HI);
+		rectP(cx - 14, top, 28, bot - top, UC_EDGE); rectP(cx - 13, top + 1, 26, bot - top - 2, UC_BTN);
+		int h = bot - top - 4, fh = (int)(t * h); if (fh < 2) fh = 2;
+		rectP(cx - 11, bot - 2 - fh, 22, fh, UC_ACC);
+		ulText(cx, 119, KL[i], hot ? UC_ACC : UC_TXT);
+	}
+	// Lower half: THE KEYBOARD (lives ONLY on KEYS in ULM!)
+	const int KX = UL_X0, KY = 136, KW = UL_W, KH = 100;
+	if (gScale > 0) {
+		for (int i = 0; i < 8; i++) {
+			int nt = scaleNote(base + gRoot, i), x = KX + i * 34, on = (nt == gUlKeyNote);
+			for (int k = 0; k < gHeldN && !on; k++) if (gHeld[k] == nt) on = 1;
+			rectP(x, KY, 33, KH, UC_EDGE); rectP(x + 1, KY + 1, 31, KH - 2, on ? UC_ACC : UC_PILL);
+			char nn[6]; ulNoteName(nt, nn); ulText(x + 16, KY + KH - 14, nn, UC_INK);
+		}
+	} else {
+		static const int WOFF[8] = {0, 2, 4, 5, 7, 9, 11, 12};
+		for (int i = 0; i < 8; i++) {
+			int nt = base + WOFF[i], x = KX + i * 34, on = (nt == gUlKeyNote);
+			for (int k = 0; k < gHeldN && !on; k++) if (gHeld[k] == nt) on = 1;
+			rectP(x, KY, 33, KH, UC_EDGE); rectP(x + 1, KY + 1, 31, KH - 2, on ? UC_ACC : UC_PILL);
+			if (i == 0 || i == 7) { char nn[6]; ulNoteName(nt, nn); ulText(x + 16, KY + KH - 14, nn, UC_INK); }
+		}
+		static const int BPOS[5] = {1, 2, 4, 5, 6}, BOFF[5] = {1, 3, 6, 8, 10};
+		for (int i = 0; i < 5; i++) {
+			int nt = base + BOFF[i], x = KX + BPOS[i] * 34 - 11, on = (nt == gUlKeyNote);
+			for (int k = 0; k < gHeldN && !on; k++) if (gHeld[k] == nt) on = 1;
+			rectP(x, KY, 22, 58, UC_EDGE); rectP(x + 1, KY + 1, 20, 56, on ? UC_ACC : UC_BTN);
+		}
+	}
+}
+static int ulmKeysTouch(int x, int y, int press, int release) {
+	int base = 48 + 12 * gUlOctCur;
+	if (release) { gUlKeyDrag = 0; gUlKeySl = -1; gUlKeyNote = -1; return 1; }
+	const int XYX = UL_X0, XYY = 27, XYW = 124, XYH = 104, RX = 172, RW = 144;
+	if (gUlKeyDrag == 1) {   // XY pad drag
+		float tx = (x - (XYX + 6)) / (float)(XYW - 12), ty = ((XYY + XYH - 6) - y) / (float)(XYH - 12);
+		if (tx < 0) tx = 0; if (tx > 1) tx = 1; if (ty < 0) ty = 0; if (ty > 1) ty = 1;
+		float* xp = NULL; float* yp = NULL; int xd = -1, yd = -1; xyAxes(&xp, &yp, &xd, &yd);
+		if (xp) xySet(xp, tx); if (yp) xySet(yp, ty);
+		gEdited = 1; return 1;
+	}
+	if (gUlKeyDrag == 2 && gUlKeySl >= 0) {   // GLIDE / VEL / BEND vertical slider
+		float t = (113 - y) / 27.0f; if (t < 0) t = 0; if (t > 1) t = 1;
+		if (gUlKeySl == 0) { gGlide = t; gEdited = 1; char b[8]; snprintf(b, sizeof(b), "%d%%", (int)(t * 100 + 0.5f)); ulPop("GLIDE", b); }
+		else if (gUlKeySl == 1) { gUlKeyVel = 0.2f + t * 0.8f; char b[8]; snprintf(b, sizeof(b), "%d", (int)(gUlKeyVel * 127 + 0.5f)); ulPop("VELOCITY", b); }
+		else { gBendRange = (int)(t * 12.0f + 0.5f); gEdited = 1; char b[8]; snprintf(b, sizeof(b), "%d ST", gBendRange); ulPop("BEND", b); }
+		return 1;
+	}
+	if (gUlKeyDrag == 3) {   // piano keys touch / glissando
+		int nt = ulmKeysNoteAt(x, y, base);
+		if (nt >= 0) {
+			gUlKeyNote = nt;
+			float vpos = (y - 136) / 100.0f; if (vpos < 0) vpos = 0; if (vpos > 1) vpos = 1;
+			gUlKeyVelTouch = gUlKeyVel * (0.7f + 0.3f * vpos);
+		}
+		return 1;
+	}
+	if (!press) return 0;
+	if (y >= 136 && x >= UL_X0) { gUlKeyDrag = 3; return ulmKeysTouch(x, y, 1, 0); }
+	if (x >= XYX && x < XYX + XYW && y >= XYY && y < XYY + XYH) {
+		if (x >= XYX + XYW - 24 && y < XYY + 18) { gXyMode = (gXyMode + 1) % 6; ulPop("XY MODE", XY_NAMES[gXyMode]); return 1; }
+		gUlKeyDrag = 1; return ulmKeysTouch(x, y, 1, 0);
+	}
+	if (x >= RX && x < RX + RW) {
+		if (y >= 27 && y < 47) {
+			if (x < RX + 30) { gUlOctReq = -1; return 1; }
+			if (x >= RX + 64 && x < RX + 94) { gUlOctReq = 1; return 1; }
+			if (x >= RX + 94) { gUlLatchReq = 1; return 1; }
+			return 0;
+		}
+		if (y >= 50 && y < 70) {
+			if (x < RX + 72) { gChord = (gChord + 1) % NCHORD; ulPop("CHORD", CHORD_NAMES[gChord]); return 1; }
+			gScale = (gScale + 1) % NSCALES; ulPop("SCALE", SCALE_NAMES[gScale]); return 1;
+		}
+		if (y >= 73 && y < 131) {
+			int i = (x - RX) * 3 / RW; if (i < 0) i = 0; if (i > 2) i = 2;
+			gUlKeyDrag = 2; gUlKeySl = i; return ulmKeysTouch(x, y, 1, 0);
+		}
+	}
+	return 0;
+}
+// ---- Stage 5C: SEQ > MIX (thick vertical faders + live meters + M / S keycaps)
+static float ulmMixGet(int pg, int ch) {
+	if (ch == 4) { float m = gMaster / 1.5f; return m < 0 ? 0 : m > 1 ? 1 : m; }
+	float v = pg == 0 ? (ch < 3 ? gPartLvl[ch] : gDrumLevel) : gTpLevel[ch];
+	return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+static void ulmMixSet(int pg, int ch, float v) {
+	if (v < 0) v = 0; if (v > 1) v = 1;
+	if (ch == 4) { gMaster = v * 1.5f; gEdited = 1; }
+	else if (pg == 0) { if (ch < 3) gPartLvl[ch] = v; else { gDrumLevel = v; gDrumSaveDue = 1; } }
+	else { gTpLevel[ch] = v; tapeVol(ch); }
+}
+static int ulmMixPartIdx(int pg, int ch) { return ch == 4 ? -1 : pg == 0 ? ch : 4 + ch; }
+static void drawUlmMixBody(void) {
+	static const char* N0[5] = {"SYN", "CHD", "BAS", "DRM", "MSTR"};
+	static const char* N1[5] = {"T1", "T2", "T3", "T4", "MSTR"};
+	const int FY = 27, FH = 185, TOP = 44, BOT = 156;
+	outlineP(UL_X0 - 2, FY, UL_W + 4, FH, UC_ACC); outlineP(UL_X0 - 1, FY + 1, UL_W + 2, FH - 2, UC_ACC);
+	int solo = gSoloAny();
+	for (int i = 0; i < 5; i++) {
+		int w = UL_W / 5, cx = UL_X0 + i * w + w / 2, pi = ulmMixPartIdx(gUlMixPg, i);
+		int muted = pi < 0 ? 0 : pi < 4 ? gPartMute[pi] : gTpMute[pi - 4];
+		int sol = pi < 0 ? 0 : gPartSolo[pi];
+		int dim = muted || (solo && pi >= 0 && !sol);
+		int hot = (gUlMixDrag == i) || (gUlMixSel == i);
+		float v = ulmMixGet(gUlMixPg, i);
+		if (v < 0) v = 0; if (v > 1) v = 1;
+		char vs[8]; snprintf(vs, sizeof(vs), "%d%%", (int)((i == 4 ? gMaster : v) * 100 + 0.5f));
+		ulText(cx, FY + 5, vs, hot ? UC_ACC : UC_HI);
+		// Thick vertical fader (32 px trough, 28 px amber fill) + 4 px live peak meter
+		rectP(cx - 19, TOP, 34, BOT - TOP, UC_EDGE); rectP(cx - 18, TOP + 1, 32, BOT - TOP - 2, UC_BTN);
+		int h = BOT - TOP - 4, fh = (int)(v * h); if (fh < 2) fh = 2;
+		rectP(cx - 16, BOT - 2 - fh, 28, fh, dim ? UC_DIM : UC_ACC);
+		float m = pi < 0 ? gMtr[8] : (pi < 4 && !dim ? gMtr[pi] : 0.0f); if (m > 1.0f) m = 1.0f;
+		rectP(cx + 17, TOP + 1, 4, BOT - TOP - 2, UC_BTN);
+		int mh = (int)(m * h); if (mh > 0) rectP(cx + 17, BOT - 2 - mh, 4, mh, UC_HI);
+		// Bone pill label
+		const char* lb = gUlMixPg == 0 ? N0[i] : N1[i]; int lw = (int)strlen(lb) * 8 + 6;
+		rectP(cx - lw / 2, BOT + 5, lw, 12, hot ? UC_ACC : UC_PILL); ulText(cx, BOT + 7, lb, UC_INK);
+		// Dedicated M / S buttons beneath fader
+		if (pi >= 0) {
+			rectP(cx - 22, 181, 20, 20, muted ? UC_REC : UC_EDGE); rectP(cx - 21, 182, 18, 18, muted ? UC_REC : UC_BTN);
+			ulText(cx - 12, 187, "M", muted ? UC_INK : UC_TXT);
+			rectP(cx + 2, 181, 20, 20, sol ? UC_ACC : UC_EDGE); rectP(cx + 3, 182, 18, 18, sol ? UC_ACC : UC_BTN);
+			ulText(cx + 12, 187, "S", sol ? UC_INK : UC_TXT);
+		} else {
+			ulBtn(cx - 22, 181, 44, 20, "MAIN", 1);
+		}
+	}
+	rectP(UL_RAIL, UL_BAR_Y, 320 - UL_RAIL, 1, UC_LINE);
+	ulBtn(UL_X0 + 2, UL_BAR_Y + 3, UL_W / 2 - 4, 20, "PARTS (1-4)", gUlMixPg == 0);
+	ulBtn(UL_X0 + UL_W / 2 + 2, UL_BAR_Y + 3, UL_W / 2 - 4, 20, "TAPE (T1-T4)", gUlMixPg == 1);
+}
+static int ulmMixTouch(int x, int y, int press, int release) {
+	if (release) { gUlMixDrag = -1; return 0; }
+	const int TOP = 44, BOT = 156;
+	if (gUlMixDrag >= 0) {
+		float t = (BOT - 2 - y) / (float)(BOT - TOP - 4); if (t < 0) t = 0; if (t > 1) t = 1;
+		ulmMixSet(gUlMixPg, gUlMixDrag, t);
+		static const char* N0[5] = {"SYNTH", "CHORD", "BASS", "DRUMS", "MASTER"};
+		static const char* N1[5] = {"TAPE 1", "TAPE 2", "TAPE 3", "TAPE 4", "MASTER"};
+		char v[8]; snprintf(v, sizeof(v), "%d%%", (int)(t * 100 + 0.5f));
+		ulPop(gUlMixPg == 0 ? N0[gUlMixDrag] : N1[gUlMixDrag], v);
+		return 1;
+	}
+	if (!press || x < UL_X0) return 0;
+	if (y >= UL_BAR_Y) { gUlMixPg = (x - UL_X0) >= UL_W / 2 ? 1 : 0; return 1; }
+	int w = UL_W / 5, i = (x - UL_X0) / w; if (i < 0) i = 0; if (i > 4) i = 4;
+	gUlMixSel = i;
+	int cx = UL_X0 + i * w + w / 2, pi = ulmMixPartIdx(gUlMixPg, i);
+	if (y >= 178 && y < UL_BAR_Y && pi >= 0) {
+		if (x < cx) {
+			if (pi < 4) gPartMute[pi] = !gPartMute[pi]; else { gTpMute[pi - 4] = !gTpMute[pi - 4]; tapeVol(pi - 4); }
+			int m = pi < 4 ? gPartMute[pi] : gTpMute[pi - 4];
+			ulPop("MUTE", m ? "ON" : "OFF");
+		} else {
+			gPartSolo[pi] = !gPartSolo[pi]; for (int t = 0; t < 4; t++) tapeVol(t);
+			ulPop("SOLO", gPartSolo[pi] ? "ON" : "OFF");
+		}
+		return 1;
+	}
+	if (y >= 27 && y < 178) { gUlMixDrag = i; return ulmMixTouch(x, y, 1, 0); }
+	return 0;
+}
+static int ulmMixInput(u32* kDown, int* topDirty, int* botDirty) {
+	int dirty = 0, pi = ulmMixPartIdx(gUlMixPg, gUlMixSel);
+	if (*kDown & KEY_DLEFT) { gUlMixSel = (gUlMixSel + 4) % 5; dirty = 1; }
+	if (*kDown & KEY_DRIGHT) { gUlMixSel = (gUlMixSel + 1) % 5; dirty = 1; }
+	if (*kDown & (KEY_DUP | KEY_DDOWN)) {
+		float v = ulmMixGet(gUlMixPg, gUlMixSel) + ((*kDown & KEY_DUP) ? 0.05f : -0.05f);
+		ulmMixSet(gUlMixPg, gUlMixSel, v); dirty = 1;
+	}
+	if (*kDown & (KEY_L | KEY_R)) { gUlMixPg ^= 1; dirty = 1; }
+	if ((*kDown & KEY_A) && pi >= 0) { if (pi < 4) gPartMute[pi] = !gPartMute[pi]; else { gTpMute[pi - 4] = !gTpMute[pi - 4]; tapeVol(pi - 4); } dirty = 1; }
+	if ((*kDown & KEY_B) && pi >= 0) { gPartSolo[pi] = !gPartSolo[pi]; for (int t = 0; t < 4; t++) tapeVol(t); dirty = 1; }
+	*kDown &= ~(KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT | KEY_A | KEY_B | KEY_L | KEY_R);
+	if (dirty) { *topDirty = 1; *botDirty = 1; }
+	return dirty;
+}
+// ---- Stage 6: MOD (LFO, ENV, MATRIX, MACRO, MOTION) in the ULM frame
+static void ulmVSlider(int cx, int top, int bot, float t, float z, const char* val, const char* lbl, int hot) {
+	if (t < 0) t = 0; if (t > 1) t = 1;
+	ulText(cx, top - 12, val, hot ? UC_ACC : UC_HI);
+	rectP(cx - 17, top, 34, bot - top, UC_EDGE); rectP(cx - 16, top + 1, 32, bot - top - 2, UC_BTN);
+	int h = bot - top - 4, y1 = bot - 2 - (int)(t * h), y0 = bot - 2 - (int)(z * h);
+	if (y1 > y0) { int k = y1; y1 = y0; y0 = k; } if (y0 - y1 < 2) y0 = y1 + 2;
+	rectP(cx - 14, y1, 28, y0 - y1, UC_ACC);
+	if (z > 0) rectP(cx - 16, bot - 2 - (int)(z * h), 32, 1, UC_HI);
+	int lw = (int)strlen(lbl) * 8 + 6;
+	rectP(cx - lw / 2, bot + 6, lw, 12, hot ? UC_ACC : UC_PILL); ulText(cx, bot + 8, lbl, UC_INK);
+}
+static void drawUlmModBody(void) {
+	int tab = gUlModTab % 5;
+	if (tab == 0) {   // LFO: choices (SHAPE / SYNC / MODE) + 2 vertical sliders (RATE / WT POS) + live shape monitor
+		int li = gUlModPg & 1; LFO* l = &gLfo[li];
+		char b0[16], b1[16], b2[16];
+		snprintf(b0, sizeof(b0), "%.9s", LFO_SHAPES[l->shape % NLFOSH]);
+		snprintf(b1, sizeof(b1), "%.9s", SYNC_NAMES[l->sync % NSYNC]);
+		snprintf(b2, sizeof(b2), "%.9s", LFO_MODES[l->mode & 1]);
+		ulBtn(UL_X0 + 1, UL_CH_Y, 96, 18, b0, 0);
+		ulBtn(UL_X0 + 99, UL_CH_Y, 86, 18, b1, l->sync > 0);
+		ulBtn(UL_X0 + 187, UL_CH_Y, 84, 18, b2, l->mode != 0);
+		outlineP(UL_X0 - 2, UL_FR_Y, UL_W + 4, 164, UC_ACC); outlineP(UL_X0 - 1, UL_FR_Y + 1, UL_W + 2, 162, UC_ACC);
+		// Left: 2 thick vertical sliders (RATE, WT POS)
+		char rv[12], pv[12];
+		if (l->sync) snprintf(rv, sizeof(rv), "%s", SYNC_NAMES[l->sync % NSYNC]);
+		else snprintf(rv, sizeof(rv), "%.1fH", l->rate);
+		float rt = logf((l->rate < 0.05f ? 0.05f : l->rate) / 0.05f) / logf(400.0f);
+		snprintf(pv, sizeof(pv), "%d%%", (int)(l->pos * 100 + 0.5f));
+		ulmVSlider(UL_X0 + 34, UL_FR_Y + 18, UL_FR_Y + 140, rt, 0.0f, rv, "RATE", gUlModDrag == 0);
+		ulmVSlider(UL_X0 + 94, UL_FR_Y + 18, UL_FR_Y + 140, l->pos, 0.0f, pv, "POS", gUlModDrag == 1);
+		// Right: live LFO shape monitor + moving playhead dot
+		const int WX = UL_X0 + 130, WY = UL_FR_Y + 18, WW = 134, WH = 122, mid = WY + WH / 2;
+		rectP(WX, WY, WW, WH, UC_EDGE); rectP(WX + 1, WY + 1, WW - 2, WH - 2, UC_BTN);
+		rectP(WX + 2, mid, WW - 4, 1, UC_LINE);
+		int py0 = mid;
+		for (int x = 0; x < WW - 6; x++) {
+			int y = mid - (int)(lfoDrawAt(l, x / (float)(WW - 6)) * (WH / 2 - 8));
+			if (x) line(WX + 3 + x - 1, py0, WX + 3 + x, y, RGB3(UC_ACC));
+			py0 = y;
+		}
+		int hx = WX + 3 + (int)(l->ph * (WW - 6)), hy = mid - (int)(l->val * (WH / 2 - 8));
+		rectP(hx - 2, hy - 2, 5, 5, UC_HI);
+		ulText(WX + WW / 2, UL_FR_Y + 148, li ? "LFO 2 WAVE" : "LFO 1 WAVE", UC_DIM);
+		rectP(UL_RAIL, UL_BAR_Y, 320 - UL_RAIL, 1, UC_LINE);
+		ulBtn(UL_X0 + 2, UL_BAR_Y + 3, UL_W / 2 - 4, 20, "LFO 1", li == 0);
+		ulBtn(UL_X0 + UL_W / 2 + 2, UL_BAR_Y + 3, UL_W / 2 - 4, 20, "LFO 2", li == 1);
+	} else if (tab == 1) {   // ENV: ENV 1..4 thick vertical AHDSR sliders
+		int ei = gUlModPg & 3;
+		AHDSR* E = ei == 0 ? &gEnv1 : ei == 1 ? &gEnv2 : ei == 2 ? &gEnv3 : &gEnv4;
+		static const char* ET[4] = {"AMP ENVELOPE", "MOD ENVELOPE", "ENV 3 (MOD)", "ENV 4 (MOD)"};
+		ulText(UL_X0 + UL_W / 2, UL_CH_Y + 5, ET[ei], UC_HI);
+		outlineP(UL_X0 - 2, UL_FR_Y, UL_W + 4, 164, UC_ACC); outlineP(UL_X0 - 1, UL_FR_Y + 1, UL_W + 2, 162, UC_ACC);
+		static const char* EL[5] = {"ATK", "HLD", "DEC", "SUS", "REL"};
+		float vals[5] = {E->a / 4.0f, E->h / 2.0f, E->d / 4.0f, E->s, E->r / 5.0f};
+		for (int i = 0; i < 5; i++) {
+			int w = UL_W / 5, cx = UL_X0 + i * w + w / 2;
+			char v[10];
+			if (i == 3) snprintf(v, sizeof(v), "%d%%", (int)(E->s * 100 + 0.5f));
+			else { float sec = i == 0 ? E->a : i == 1 ? E->h : i == 2 ? E->d : E->r; if (sec < 1.0f) snprintf(v, sizeof(v), "%dM", (int)(sec * 1000)); else snprintf(v, sizeof(v), "%.1fS", sec); }
+			ulmVSlider(cx, UL_FR_Y + 18, UL_FR_Y + 140, vals[i], 0.0f, v, EL[i], gUlModDrag == i);
+		}
+		rectP(UL_RAIL, UL_BAR_Y, 320 - UL_RAIL, 1, UC_LINE);
+		static const char* EN[4] = {"ENV 1", "ENV 2", "ENV 3", "ENV 4"};
+		for (int i = 0; i < 4; i++) { int w = UL_W / 4; ulBtn(UL_X0 + i * w + 2, UL_BAR_Y + 3, w - 4, 20, EN[i], ei == i); }
+	} else if (tab == 2) {   // MATRIX: top choices (SRC / DST / CRV for active slot) + 4 thick vertical bipolar AMT sliders
+		int base = (gUlModPg & 1) * 4;
+		if (gUlMatSlot < base || gUlMatSlot >= base + 4) gUlMatSlot = base;
+		ModSlot* ms = &gMod[gUlMatSlot];
+		char s0[14], s1[14], s2[10];
+		snprintf(s0, sizeof(s0), "%.9s", SRC_NAMES[ms->src % SRC_COUNT]);
+		snprintf(s1, sizeof(s1), "%.9s", DST_NAMES[ms->dst % DST_COUNT]);
+		snprintf(s2, sizeof(s2), "%.6s", CURVE_NAMES[gModCurve[gUlMatSlot] & 3]);
+		ulBtn(UL_X0 + 1, UL_CH_Y, 102, 18, s0, ms->src != SRC_OFF);
+		ulBtn(UL_X0 + 105, UL_CH_Y, 102, 18, s1, 0);
+		ulBtn(UL_X0 + 209, UL_CH_Y, 62, 18, s2, gModCurve[gUlMatSlot] != 0);
+		outlineP(UL_X0 - 2, UL_FR_Y, UL_W + 4, 164, UC_ACC); outlineP(UL_X0 - 1, UL_FR_Y + 1, UL_W + 2, 162, UC_ACC);
+		for (int i = 0; i < 4; i++) {
+			int sl = base + i, w = UL_W / 4, cx = UL_X0 + i * w + w / 2;
+			ModSlot* m = &gMod[sl];
+			char v[10], lb[8];
+			int pct = (int)(m->amt * 100 + (m->amt >= 0 ? 0.5f : -0.5f));
+			snprintf(v, sizeof(v), pct ? "%+d%%" : "0%%", pct);
+			if (m->src == SRC_OFF) snprintf(lb, sizeof(lb), "S%d--", sl + 1);
+			else snprintf(lb, sizeof(lb), "S%d %.3s", sl + 1, DST_NAMES[m->dst % DST_COUNT]);
+			ulmVSlider(cx, UL_FR_Y + 18, UL_FR_Y + 140, (m->amt + 1.0f) * 0.5f, 0.5f, v, lb, sl == gUlMatSlot);
+		}
+		rectP(UL_RAIL, UL_BAR_Y, 320 - UL_RAIL, 1, UC_LINE);
+		ulBtn(UL_X0 + 2, UL_BAR_Y + 3, UL_W / 2 - 4, 20, "SLOTS 1-4", (gUlModPg & 1) == 0);
+		ulBtn(UL_X0 + UL_W / 2 + 2, UL_BAR_Y + 3, UL_W / 2 - 4, 20, "SLOTS 5-8", (gUlModPg & 1) == 1);
+	} else if (tab == 3) {   // MACRO: 4 huge thick vertical macro sliders (M1..M4)
+		for (int i = 0; i < 4; i++) {
+			int w = UL_W / 4, x = UL_X0 + i * w;
+			const char* dnm = "FREE";
+			for (int s = 0; s < NMOD; s++) if (gMod[s].src == SRC_M1 + i && fabsf(gMod[s].amt) > 0.01f) { dnm = DST_NAMES[gMod[s].dst % DST_COUNT]; break; }
+			char b[10]; snprintf(b, sizeof(b), "%.6s", dnm);
+			ulBtn(x + 1, UL_CH_Y, w - 2, 18, b, strcmp(dnm, "FREE") != 0);
+		}
+		outlineP(UL_X0 - 2, UL_FR_Y, UL_W + 4, 164, UC_ACC); outlineP(UL_X0 - 1, UL_FR_Y + 1, UL_W + 2, 162, UC_ACC);
+		static const char* ML[4] = {"M1", "M2", "M3", "M4"};
+		for (int i = 0; i < 4; i++) {
+			int w = UL_W / 4, cx = UL_X0 + i * w + w / 2;
+			char v[10]; snprintf(v, sizeof(v), "%d%%", (int)(gMacro[i] * 100 + 0.5f));
+			ulmVSlider(cx, UL_FR_Y + 18, UL_FR_Y + 140, gMacro[i], 0.0f, v, ML[i], gUlModDrag == i);
+		}
+		rectP(UL_RAIL, UL_BAR_Y, 320 - UL_RAIL, 1, UC_LINE);
+		ulBtn(UL_X0 + 2, UL_BAR_Y + 3, UL_W - 4, 20, "MACROS 1 - 4", 1);
+	} else {   // MOTION: 4 drawable 64-step automation lanes
+		int l = gUlModPg & 3;
+		char tg[12], bs[8];
+		snprintf(tg, sizeof(tg), "%.8s", MTGT_NAMES[gMotTgt[l] % NMTGT]);
+		snprintf(bs, sizeof(bs), "%d BAR", MOT_BARS[gMotBars & 3]);
+		ulBtn(UL_X0 + 1, UL_CH_Y, 96, 18, tg, 0);
+		ulBtn(UL_X0 + 99, UL_CH_Y, 40, 18, gMotOn[l] ? "ON" : "OFF", gMotOn[l]);
+		ulBtn(UL_X0 + 141, UL_CH_Y, 44, 18, "REC", gMotRec == l);
+		ulBtn(UL_X0 + 187, UL_CH_Y, 46, 18, bs, 0);
+		ulBtn(UL_X0 + 235, UL_CH_Y, 36, 18, "CLR", 0);
+		outlineP(UL_X0 - 2, UL_FR_Y, UL_W + 4, 164, UC_ACC); outlineP(UL_X0 - 1, UL_FR_Y + 1, UL_W + 2, 162, UC_ACC);
+		const int CX = UL_X0 + 4, CY = UL_FR_Y + 6, CW = UL_W - 8, CH = 150;
+		rectP(CX, CY, CW, CH, UC_BTN);
+		for (int b = 1; b < 4; b++) rectP(CX + b * CW / 4, CY, 1, CH, UC_LINE);
+		for (int i = 0; i < 64; i++) {
+			int x = CX + i * CW / 64, w = (i + 1) * CW / 64 - i * CW / 64; if (w < 2) w = 2;
+			int h = gMot[l][i] * (CH - 4) / 255; if (h < 2) h = 2;
+			rectP(x, CY + CH - 2 - h, w - 1 > 0 ? w - 1 : 1, h, gMotOn[l] ? UC_ACC : UC_DIM);
+		}
+		if (gMotOn[l] || gMotRec == l) rectP(CX + (int)(gMotPh * CW), CY, 2, CH, UC_HI);
+		rectP(UL_RAIL, UL_BAR_Y, 320 - UL_RAIL, 1, UC_LINE);
+		static const char* LN[4] = {"LANE 1", "LANE 2", "LANE 3", "LANE 4"};
+		for (int i = 0; i < 4; i++) { int w = UL_W / 4; ulBtn(UL_X0 + i * w + 2, UL_BAR_Y + 3, w - 4, 20, LN[i], l == i); }
+	}
+}
+static int ulmModTouch(int x, int y, int press, int release) {
+	if (release) { gUlModDrag = -1; gUlMotPrevI = -1; return 0; }
+	int tab = gUlModTab % 5;
+	const int TOP = UL_FR_Y + 18, BOT = UL_FR_Y + 140;
+	if (gUlModDrag >= 0) {
+		if (tab == 4) {   // drawing 64-step motion curve
+			int l = gUlModPg & 3;
+			const int CX = UL_X0 + 4, CY = UL_FR_Y + 6, CW = UL_W - 8, CH = 150;
+			int i = (x - CX) * 64 / CW; if (i < 0) i = 0; if (i > 63) i = 63;
+			int v = (CY + CH - 2 - y) * 255 / (CH - 4); if (v < 0) v = 0; if (v > 255) v = 255;
+			if (gUlMotPrevI >= 0 && gUlMotPrevI != i) {
+				int a = gUlMotPrevI, b = i, step = a < b ? 1 : -1, va = gMot[l][a], span = abs(b - a);
+				for (int k = a; k != b + step; k += step) gMot[l][k] = (u8)(va + (v - va) * abs(k - a) / span);
+			} else gMot[l][i] = (u8)v;
+			gUlMotPrevI = i; gMotOn[l] = 1; gEdited = 1; return 1;
+		}
+		float t = (BOT - 2 - y) / (float)(BOT - TOP - 4); if (t < 0) t = 0; if (t > 1) t = 1;
+		if (tab == 0) {
+			LFO* l = &gLfo[gUlModPg & 1];
+			if (gUlModDrag == 0) { l->rate = 0.05f * powf(400.0f, t); l->sync = 0; gEdited = 1; char b[10]; snprintf(b, sizeof(b), "%.2fHZ", l->rate); ulPop("LFO RATE", b); }
+			else { l->pos = t; gEdited = 1; char b[8]; snprintf(b, sizeof(b), "%d%%", (int)(t * 100 + 0.5f)); ulPop("LFO POS", b); }
+		} else if (tab == 1) {
+			int ei = gUlModPg & 3; AHDSR* E = ei == 0 ? &gEnv1 : ei == 1 ? &gEnv2 : ei == 2 ? &gEnv3 : &gEnv4;
+			static const char* EN[5] = {"ATK", "HOLD", "DEC", "SUS", "REL"};
+			if (gUlModDrag == 0) E->a = t * 4.0f;
+			else if (gUlModDrag == 1) E->h = t * 2.0f;
+			else if (gUlModDrag == 2) E->d = 0.01f + t * 3.99f;
+			else if (gUlModDrag == 3) E->s = t;
+			else E->r = 0.01f + t * 4.99f;
+			gEdited = 1; char b[8]; snprintf(b, sizeof(b), "%d%%", (int)(t * 100 + 0.5f)); ulPop(EN[gUlModDrag], b);
+		} else if (tab == 2) {
+			float a = t * 2.0f - 1.0f; if (fabsf(a) < 0.03f) a = 0.0f;
+			gMod[gUlMatSlot].amt = a; gEdited = 1;
+			char b[10]; snprintf(b, sizeof(b), "%+d%%", (int)(a * 100 + (a >= 0 ? 0.5f : -0.5f))); ulPop("MOD AMT", b);
+		} else if (tab == 3) {
+			gMacro[gUlModDrag] = t; gEdited = 1;
+			char nm[10], b[8]; snprintf(nm, sizeof(nm), "MACRO %d", gUlModDrag + 1); snprintf(b, sizeof(b), "%d%%", (int)(t * 100 + 0.5f)); ulPop(nm, b);
+		}
+		return 1;
+	}
+	if (!press || x < UL_X0) return 0;
+	if (y >= UL_BAR_Y) {
+		if (tab == 0 || tab == 2) gUlModPg = (x - UL_X0) >= UL_W / 2 ? 1 : 0;
+		else if (tab == 1 || tab == 4) { int i = (x - UL_X0) * 4 / UL_W; gUlModPg = i < 0 ? 0 : i > 3 ? 3 : i; }
+		return 1;
+	}
+	if (y >= UL_CH_Y && y < UL_CH_Y + 18) {
+		if (tab == 0) {
+			LFO* l = &gLfo[gUlModPg & 1];
+			if (x < UL_X0 + 98) { l->shape = (l->shape + 1) % NLFOSH; ulPop("SHAPE", LFO_SHAPES[l->shape]); }
+			else if (x < UL_X0 + 186) { l->sync = (l->sync + 1) % NSYNC; ulPop("SYNC", SYNC_NAMES[l->sync]); }
+			else { l->mode ^= 1; ulPop("MODE", LFO_MODES[l->mode]); }
+			gEdited = 1; return 1;
+		} else if (tab == 2) {
+			ModSlot* ms = &gMod[gUlMatSlot];
+			if (x < UL_X0 + 104) { ms->src = (ms->src + 1) % SRC_COUNT; ulPop("SOURCE", SRC_NAMES[ms->src]); }
+			else if (x < UL_X0 + 208) { ms->dst = (ms->dst + 1) % DST_COUNT; ulPop("DEST", DST_NAMES[ms->dst]); }
+			else { gModCurve[gUlMatSlot] = (gModCurve[gUlMatSlot] + 1) & 3; ulPop("CURVE", CURVE_NAMES[gModCurve[gUlMatSlot]]); }
+			gEdited = 1; return 1;
+		} else if (tab == 4) {
+			int l = gUlModPg & 3;
+			if (x < UL_X0 + 98) { gMotTgt[l] = (gMotTgt[l] + 1) % NMTGT; ulPop("TARGET", MTGT_NAMES[gMotTgt[l]]); }
+			else if (x < UL_X0 + 140) { gMotOn[l] = !gMotOn[l]; ulPop("MOTION", gMotOn[l] ? "ON" : "OFF"); }
+			else if (x < UL_X0 + 186) { if (gMotRec == l) gMotRec = -1; else { gMotRec = l; gMotRecArmed = 1; } ulPop("MOT REC", gMotRec == l ? "ARMED" : "OFF"); }
+			else if (x < UL_X0 + 234) { gMotBars = (gMotBars + 1) & 3; char b[8]; snprintf(b, sizeof(b), "%d BARS", MOT_BARS[gMotBars]); ulPop("LOOP", b); }
+			else { memset(gMot[l], 128, 64); gMotOn[l] = 0; ulPop("MOTION", "CLEARED"); }
+			gEdited = 1; return 1;
+		}
+		return 0;
+	}
+	if (y >= UL_FR_Y && y < UL_BAR_Y) {
+		if (tab == 0) {
+			if (x < UL_X0 + 64) gUlModDrag = 0;
+			else if (x < UL_X0 + 124) gUlModDrag = 1;
+			else return 0;
+		} else if (tab == 1) {
+			int i = (x - UL_X0) * 5 / UL_W; gUlModDrag = i < 0 ? 0 : i > 4 ? 4 : i;
+		} else if (tab == 2) {
+			int i = (x - UL_X0) * 4 / UL_W; i = i < 0 ? 0 : i > 3 ? 3 : i;
+			gUlMatSlot = (gUlModPg & 1) * 4 + i; gUlModDrag = i;
+		} else if (tab == 3) {
+			int i = (x - UL_X0) * 4 / UL_W; gUlModDrag = i < 0 ? 0 : i > 3 ? 3 : i;
+		} else {
+			gUlModDrag = 0; gUlMotPrevI = -1;
+		}
+		return ulmModTouch(x, y, 1, 0);
+	}
+	return 0;
+}
 static int ulmPages(UlPage* o, int* cur) {   // the slider pages of this tab (2 at most, ENV has 4)
 	if (ulmSec() == 0 && gCurPage == 4 && (gPnlSub[1] & 3)) {
 		o[0] = (UlPage){&PNL_FILT[1], 0, 5, "ENV 1"}; o[1] = (UlPage){&PNL_FILT[2], 0, 5, "ENV 2"};
@@ -8856,22 +9473,31 @@ static void drawUlm(void) {
 	if (gSeqMode == 1) rectP(UL_RAIL / 2 - 4, 8, 8, 8, UC_ACC);
 	else for (int i = 0; i < 10; i++) rectP(UL_RAIL / 2 - 3, 7 + i, i < 5 ? i + 1 : 10 - i, 1, UC_ACC);   // play
 	static const char* SEC[5] = {"SND", "MOD", "FX", "SEQ", "KEYS"};
-	for (int i = 0; i < 5; i++) ulBtn(3, 27 + i * 31, UL_RAIL - 7, 28, SEC[i], (i == 0 && sec == 0) || (i == 2 && sec == 2) || (i == 3 && sec == 3));
-	rectP(3, 184, UL_RAIL - 7, 24, UC_ACC); ulText(UL_RAIL / 2, 192, "LOAD", UC_INK);
-	if (ulmRecLit()) { rectP(3, 212, UL_RAIL - 7, 25, UC_REC); ulText(UL_RAIL / 2, 221, "REC", UC_INK); }
-	else { rectP(3, 212, UL_RAIL - 7, 25, UC_REC); rectP(4, 213, UL_RAIL - 9, 23, UC_BTN); ulText(UL_RAIL / 2, 221, "REC", UC_RECT); }
+	for (int i = 0; i < 5; i++) ulBtn(2, 27 + i * 31, UL_RAIL - 4, 28, SEC[i], (i == 0 && sec == 0) || (i == 1 && sec == 1) || (i == 2 && sec == 2) || (i == 3 && sec == 3) || (i == 4 && sec == 4));
+	rectP(2, 184, UL_RAIL - 4, 24, UC_ACC); ulText(UL_RAIL / 2, 192, "LOAD", UC_INK);
+	if (ulmRecLit()) { rectP(2, 212, UL_RAIL - 4, 25, UC_REC); ulText(UL_RAIL / 2, 221, "REC", UC_INK); }
+	else { rectP(2, 212, UL_RAIL - 4, 25, UC_REC); rectP(3, 213, UL_RAIL - 6, 23, UC_BTN); ulText(UL_RAIL / 2, 221, "REC", UC_RECT); }
 	// the section's tabs
 	static const char* SND[5] = {"OSC A", "OSC B", "SUB", "FILT", "ENV"};
+	static const char* MODT[5] = {"LFO", "ENV", "MTRX", "MACR", "MOTN"};
 	static const char* SEQ[5] = {"ROLL", "DRUM", "CLIP", "KEYS", "MIX"};
 	int tw = (320 - UL_RAIL) / 5, tab = ulmTab();
 	for (int i = 0; i < 5; i++) {
-		int x = UL_RAIL + i * tw, on = i == tab; const char* t = sec == 2 ? PNL_FX[i].tab : sec == 3 ? SEQ[i] : SND[i];
+		int x = UL_RAIL + i * tw, on = i == tab; const char* t = sec == 1 ? MODT[i] : sec == 2 ? PNL_FX[i].tab : (sec == 3 || sec == 4) ? SEQ[i] : SND[i];
 		rectP(x, 0, tw, UL_TAB_H - 1, UC_BTN); if (i) rectP(x, 0, 1, UL_TAB_H - 1, UC_LINE);
 		if (on) rectP(x + 1, UL_TAB_H - 4, tw - 2, 3, UC_ACC);
 		ulText(x + tw / 2, 7, t, on ? UC_HI : UC_DIM);
 	}
 	rectP(UL_RAIL, UL_TAB_H - 1, 320 - UL_RAIL, 1, UC_LINE);
-	if (sec == 3) { if (gUlSeqTab == 2) drawUlmClipBody(); else drawUlmRollBody(); return; }
+	if (sec == 1) { drawUlmModBody(); return; }
+	if (sec == 4) { drawUlmKeysBody(); return; }
+	if (sec == 3) {
+		if (tab == 1) drawUlmDrumBody();
+		else if (tab == 2) drawUlmClipBody();
+		else if (tab == 4) drawUlmMixBody();
+		else drawUlmRollBody();
+		return;
+	}
 	UlPage P[4]; int cur = 0, np = ulmPages(P, &cur); const UlPage* pg = &P[cur];
 	// the choices (TABLE, WARP, FILTER TYPE...): a name and its value, tap for the list
 	const PnlSub* S = pg->s; int nc = pnlChoices(S);
@@ -8903,10 +9529,18 @@ static void drawUlm(void) {
 	for (int i = 0; i < np; i++) { int w = UL_W / np, x = UL_X0 + i * w; ulBtn(x + 2, UL_BAR_Y + 3, w - 4, 20, P[i].name, i == cur); }
 }
 static int ulmTouch(int x, int y, int press, int release) {   // 1 = redraw
-	int sec = ulmSec();
-	if (release) { gUlDrag = -1; gUlRollDrag = 0; gUlRollSl = -1; return 0; }
-	if (sec == 3 && gUlRollDrag > 0) return ulmRollTouch(x, y, press, 0);
-	if (sec != 3 && gUlDrag >= 0) {   // a slider: up = more (lists and steps: 12 px a step from where you touched)
+	int sec = ulmSec(), tab = ulmTab();
+	if (release) {
+		gUlDrag = -1; gUlRollDrag = 0; gUlRollSl = -1; gUlDrPaint = -1; gUlMixDrag = -1; gUlModDrag = -1; gUlMotPrevI = -1;
+		if (gUlKeyDrag) { ulmKeysTouch(0, 0, 0, 1); return 1; }
+		return 0;
+	}
+	if (sec == 1 && gUlModDrag >= 0) return ulmModTouch(x, y, press, 0);
+	if (sec == 4 && gUlKeyDrag > 0) return ulmKeysTouch(x, y, press, 0);
+	if (sec == 3 && tab == 0 && gUlRollDrag > 0) return ulmRollTouch(x, y, press, 0);
+	if (sec == 3 && tab == 1 && gUlDrPaint >= 0) return ulmDrumTouch(x, y, press, 0);
+	if (sec == 3 && tab == 4 && gUlMixDrag >= 0) return ulmMixTouch(x, y, press, 0);
+	if (sec != 1 && sec != 3 && sec != 4 && gUlDrag >= 0) {   // a slider: up = more (lists and steps: 12 px a step from where you touched)
 		UlPage P[4]; int cur = 0; ulmPages(P, &cur); const UlPage* pg = &P[cur]; const PnlSub* S = pg->s;
 		Param* p = pnlFind(S->fd[gUlDrag], S->page); if (!p) return 0;
 		int cx, top, bot; ulmSliderGeom(pg->n, gUlDrag - pg->from, &cx, &top, &bot); (void)cx;
@@ -8925,8 +9559,10 @@ static int ulmTouch(int x, int y, int press, int release) {   // 1 = redraw
 	if (x < UL_RAIL) {   // the column
 		if (y < 24) { transportToggle(); return 1; }
 		if (y >= 27 && y < 27 + 5 * 31) { int i = (y - 27) / 31; static const int PG[5] = {1, 5, 10, 7, 6};
+			gMixOn = 0;
 			if (i == 0 && sec == 0) return 0;
-			if (i == 3) { gPageWant = 7; gPatView = 0; gSeqPart = 0; gUlSeqTab = 0; return 1; }
+			if (i == 3) { gPageWant = 7; gPatView = 0; gSeqPart = 0; if (gUlSeqTab == 3) gUlSeqTab = 0; return 1; }
+			if (i == 4) { gPageWant = 6; gUlSeqTab = 3; return 1; }
 			gPageWant = PG[i]; if (i == 1) { gMxDrag = -1; gMxPick = -1; gLfPick = -1; } gUlHalf = 0; return 1; }
 		if (y >= 184 && y < 208) { gPageWant = 0; return 1; }
 		if (y >= 212) { liveRecToggle(); return 1; }
@@ -8934,13 +9570,15 @@ static int ulmTouch(int x, int y, int press, int release) {   // 1 = redraw
 	}
 	if (y < UL_TAB_H) {   // the tabs
 		int i = (x - UL_RAIL) / ((320 - UL_RAIL) / 5); i = i < 0 ? 0 : i > 4 ? 4 : i; gUlHalf = 0; gPnlHotP = NULL;
+		if (sec == 1) { gUlModTab = i; gUlModPg = 0; return 1; }
 		if (sec == 2) { gPnlSub[2] = i; return 1; }
-		if (sec == 3) {
-			if (i == 0) { gUlSeqTab = 0; gPatView = 0; gSeqPart = 0; gPageWant = 7; }
-			else if (i == 1) { gPageWant = 11; }
-			else if (i == 2) { gUlSeqTab = 2; gPatView = 0; gSeqPart = 0; gPageWant = 7; }
-			else if (i == 3) { gPageWant = 6; }
-			else { gMixOn = 1; }
+		if (sec == 3 || sec == 4) {
+			gMixOn = 0; gPatView = 0; gSeqPart = 0; gUlSeqTab = i;
+			if (i == 0) gPageWant = 7;
+			else if (i == 1) gPageWant = 11;
+			else if (i == 2) gPageWant = 7;
+			else if (i == 3) gPageWant = 6;
+			else { gMixOn = 1; gPageWant = 7; }
 			return 1;
 		}
 		if (i < 3) { gPageWant = i + 1; gPnlSub[0] = 0; }
@@ -8948,7 +9586,14 @@ static int ulmTouch(int x, int y, int press, int release) {   // 1 = redraw
 		else { if (!(gPnlSub[1] & 3)) gPnlSub[1] = 1; gPageWant = 4; }
 		return 1;
 	}
-	if (sec == 3) return gUlSeqTab == 2 ? ulmClipTouch(x, y, 1, 0) : ulmRollTouch(x, y, 1, 0);
+	if (sec == 1) return ulmModTouch(x, y, 1, 0);
+	if (sec == 4) return ulmKeysTouch(x, y, 1, 0);
+	if (sec == 3) {
+		if (tab == 1) return ulmDrumTouch(x, y, 1, 0);
+		if (tab == 2) return ulmClipTouch(x, y, 1, 0);
+		if (tab == 4) return ulmMixTouch(x, y, 1, 0);
+		return ulmRollTouch(x, y, 1, 0);
+	}
 	UlPage P[4]; int cur = 0, np = ulmPages(P, &cur); const UlPage* pg = &P[cur]; const PnlSub* S = pg->s;
 	if (y >= UL_BAR_Y) {   // the slider pages
 		int i = (x - UL_X0) * np / UL_W; i = i < 0 ? 0 : i >= np ? np - 1 : i; gPnlHotP = NULL;
@@ -8972,7 +9617,6 @@ static int ulmTouch(int x, int y, int press, int release) {   // 1 = redraw
 }
 // ---- ULM top screen: the header, an FL-style piano roll of the pattern (keys down the left, notes as bars lit by
 // velocity, a bar ruler with the loop and the playhead, a velocity lane), the page map, and the value pop-up
-static void ulNoteName(int m, char* o) { snprintf(o, 6, "%s%d", NOTE_NAMES[m % 12], m / 12 - 1); }
 static void drawUlmTop(void) {
 	fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL); fbW = 400;
 	rectP(0, 0, 400, 240, UC_BG);
@@ -8990,14 +9634,17 @@ static void drawUlmTop(void) {
 	  text(172, 6, "PAT", 1, RGB3(UC_DIM)); snprintf(st, sizeof(st), "%d", gPatCur + 1); text(200, 6, st, 1, RGB3(UC_TXT));
 	  text(224, 6, "STEP", 1, RGB3(UC_DIM)); snprintf(st, sizeof(st), "%02d/%02d", gSeqPos >= 0 ? gSeqPos + 1 : 0, len); text(260, 6, st, 1, RGB3(UC_TXT));
 	  snprintf(st, sizeof(st), "%dV %d%%", voices, cpuPct()); text(394 - (int)strlen(st) * 8, 6, st, 1, RGB3(UC_DIM)); }
-	// SEQ > CLIP uses the top screen for the live playing / next-bar part matrix; other pages show the FL piano roll
-	if (sec == 3 && gUlSeqTab == 2) {
+	// SEQ > CLIP uses the top screen for the live playing / next-bar part matrix; SEQ > DRUM shows all 10 drum rows; other pages show the FL piano roll
+	int tabTop = ulmTab();
+	if (sec == 3 && tabTop == 2) {
 		drawUlmTopClip();
+	} else if (sec == 3 && tabTop == 1) {
+		drawUlmTopDrum();
 	} else {
-	// viewport: synced 1:1 with SEQ > ROLL overview box, or full pattern on SND / FX
+	// viewport: synced 1:1 with SEQ > ROLL overview box, or full pattern on SND / FX / KEYS / MIX
 	int len = gSeqLen < 1 ? 1 : gSeqLen > NSTEP ? NSTEP : gSeqLen;
 	int vs = 0, vis = len;
-	if (sec == 3) { ulmRollEnsureCur(); vs = gUlRollStart; vis = gUlRollSpan; if (vs + vis > NSTEP) vis = NSTEP - vs; if (vis < 4) vis = 4; }
+	if (sec == 3 && tabTop == 0) { ulmRollEnsureCur(); vs = gUlRollStart; vis = gUlRollSpan; if (vs + vis > NSTEP) vis = NSTEP - vs; if (vis < 4) vis = 4; }
 	// rows: chromatic or Scale-Folded (in-scale notes only -> 2x playable vertical span)
 	int rowN[48], rows = 0;
 	int lo = 127, hi = 0;
@@ -9109,15 +9756,25 @@ static void drawUlmTop(void) {
 	// the page map: where the bottom screen is
 	{ const int MX = 400 - 90; static const char* RN[4] = {"SND", "MOD", "FX", "SEQ"};
 	  static const char* C[4][5] = {{"OSCA", "OSCB", "SUB", "FILT", "ENV"}, {"LFO", "ENV", "MTRX", "MACR", "MOTN"}, {"LOFI", "MOD", "EQ", "SPAC", "OTT"}, {"ROLL", "DRUM", "CLIP", "KEYS", "MIX"}};
-	  int sr = sec == 2 ? 2 : sec == 3 ? 3 : 0, sc = ulmTab();
+	  int sr = sec == 1 ? 1 : sec == 2 ? 2 : (sec == 3 || sec == 4) ? 3 : 0, sc = ulmTab();
 	  text(MX, 26, "MAP", 1, RGB3(UC_DIM));
 	  for (int r = 0; r < 4; r++) { int y = 38 + r * 26; text(MX, y, RN[r], 1, RGB3(r == sr ? UC_HI : UC_DIM));
 		for (int c2 = 0; c2 < 5; c2++) { int on = r == sr && c2 == sc, x = MX + c2 * 17; rectP(x, y + 10, 15, 10, on ? UC_ACC : UC_RAIL); } }
-	  { char t[24]; snprintf(t, sizeof(t), "%s", C[sr][sc]); const char* pre = sr == 2 ? "FX >" : sr == 3 ? "SEQ>" : "SND>";
+	  { char t[24]; snprintf(t, sizeof(t), "%s", C[sr][sc]); const char* pre = sr == 1 ? "MOD>" : sr == 2 ? "FX >" : sr == 3 ? "SEQ>" : "SND>";
 	    text(MX, 146, pre, 1, RGB3(UC_DIM)); text(MX + 40, 146, t, 1, RGB3(UC_HI)); }
-	  if (sec == 3 && gUlSeqTab == 2) {
+	  if (sec == 3 && sc == 2) {
 		char ln[16]; snprintf(ln, sizeof(ln), "BANK %s", gUlClipBank ? "5-8" : "1-4"); text(MX, 162, ln, 1, RGB3(UC_ACC));
 		text(MX, 176, ulmClipAnyQueued() ? "QUEUED" : "READY", 1, RGB3(ulmClipAnyQueued() ? UC_ACC : UC_DIM));
+	  } else if (sec == 3 && sc == 1) {
+		text(MX, 162, KIT_NAMES[gKit % NKIT], 1, RGB3(UC_ACC));
+		text(MX, 176, UL_DRN[gUlDrRow], 1, RGB3(UC_TXT));
+	  } else if (sec == 3 && sc == 4) {
+		text(MX, 162, gUlMixPg ? "TAPE" : "PARTS", 1, RGB3(UC_ACC));
+		text(MX, 176, gSoloAny() ? "SOLO" : "STEREO", 1, RGB3(gSoloAny() ? UC_ACC : UC_DIM));
+	  } else if (sec == 4) {
+		char ln[16]; snprintf(ln, sizeof(ln), "OCT C%d", (48 + 12 * gUlOctCur) / 12 - 1); text(MX, 162, ln, 1, RGB3(UC_ACC));
+		text(MX, 176, gChord ? CHORD_NAMES[gChord] : "MONO/P", 1, RGB3(UC_TXT));
+		if (gLatchShow) text(MX, 190, "LATCH", 1, RGB3(UC_ACC));
 	  } else if (sec == 3) {
 		static const char* TL[6] = {"DRAW", "PAINT", "SLICE", "SEL", "ERASE", "MUTE"};
 		char nn[8], ln[16]; ulNoteName(gUlCurN, nn);
@@ -15044,9 +15701,22 @@ int main(void) {
 			}
 		}
 		if (ulmOn() && !gStartMenu && !gLs && !gThemePick && !gPhoneLink && !(kHeld & KEY_SELECT)) {
-			if (ulmSec() == 3) { if (gUlSeqTab == 2) ulmClipInput(&kDown, &topDirty, &botDirty); else ulmRollInput(dt, &kDown, &kHeld, &topDirty, &botDirty); }
-			else ulmPreviewTick(48 + 12 * oct, latch, &kDown, kHeld, &topDirty);
+			int sc_ = ulmSec(), tb_ = ulmTab();
+			if (sc_ == 3) {
+				if (tb_ == 0) ulmRollInput(dt, &kDown, &kHeld, &topDirty, &botDirty);
+				else if (tb_ == 1) ulmDrumInput(&kDown, &topDirty, &botDirty);
+				else if (tb_ == 2) ulmClipInput(&kDown, &topDirty, &botDirty);
+				else if (tb_ == 4) ulmMixInput(&kDown, &topDirty, &botDirty);
+			} else if (sc_ == 4) {
+				if (kDown & KEY_L) { gUlOctReq = -1; kDown &= ~KEY_L; topDirty = botDirty = 1; }
+				if (kDown & KEY_R) { gUlOctReq = 1; kDown &= ~KEY_R; topDirty = botDirty = 1; }
+			} else {
+				ulmPreviewTick(48 + 12 * oct, latch, &kDown, kHeld, &topDirty);
+			}
 		} else if (gUlHoldPreview) { gUlHoldPreview = 0; if (!latch) playSet(NULL, 0, 0.8f); }
+		if (gUlOctReq) { oct += gUlOctReq; if (oct < -2) oct = -2; if (oct > 3) oct = 3; gUlOctReq = 0; topDirty = botDirty = 1; }
+		if (gUlLatchReq) { gUlLatchReq = 0; latch = !latch; gLatchShow = latch; if (!latch) { allOff(); curKey = -1; gHeldN = 0; gArpN = 0; gArpOnN = 0; } topDirty = botDirty = 1; }
+		gUlOctCur = oct;
 		if (gUlClipDirty) { gUlClipDirty = 0; topDirty = botDirty = 1; }
 		if (gUlPopT > 0) { gUlPopT -= dt; if (gUlPopT <= 0) { gUlPopT = 0; topDirty = 1; } }
 		if (gCtl && (kDown & KEY_X)) { page = navStep(page, 1); topDirty = 1; }   // CLASSIC: X / Y pages, A chord, B latch (DEVICE: A B X Y are the settings list's)
@@ -15466,7 +16136,8 @@ int main(void) {
 		}
 		if (gModOn && !gPads && prevTouch && !touching && modViewTouch(gLastTX, gLastTY, 0, 1)) { botDirty = 1; topDirty = 1; }
 		if (gPnl && prevTouch && !touching) { pnlTouch(0, 0, 0, 1); botDirty = 1; }
-		if ((gUlDrag >= 0 || gUlRollDrag > 0) && prevTouch && !touching) { ulmTouch(0, 0, 0, 1); botDirty = 1; }
+		if ((gUlDrag >= 0 || gUlRollDrag > 0 || gUlDrPaint >= 0 || gUlKeyDrag > 0 || gUlMixDrag >= 0 || gUlModDrag >= 0) && prevTouch && !touching) { ulmTouch(0, 0, 0, 1); botDirty = 1; }
+		if (ulmOn() && ulmSec() == 4 && gUlKeyNote >= 0) { key = gUlKeyNote; vel = gUlKeyVelTouch; }
 		if (gMixOn && prevTouch && !touching) { mixTouch(gLastTX, gLastTY, 0, 1); botDirty = 1; }
 		if (!gPnl && gShapeOn && prevTouch && !touching && shapeTouch(gLastTX, gLastTY, 0, 1)) { botDirty = 1; topDirty = 1; }
 		if (gChainOn && prevTouch && !touching && chainTouch(gLastTX, gLastTY, 0, 1)) { botDirty = 1; topDirty = 1; }
@@ -15512,7 +16183,7 @@ int main(void) {
 		if (page == 7 && gSeqPart == 3) { gSeqPart = 0; partListSync(); }
 		if (sel[page] >= pageLen(page)) sel[page] = 0;
 		{ int g = page == 7; if (g != gGridOn) { gGridOn = g; botDirty = 1; if (!g) { gStepEd = -1; gSeqSaveDue = 1; } } }
-		{ int m = page == 5; if (m != gModOn) { gModOn = m; botDirty = 1; } if (gModOn && !gPads) botDirty = 1; }
+		{ int m = page == 5; if (m != gModOn) { gModOn = m; botDirty = 1; } if (gModOn && !gPads) { static int mf2 = 0; if (!ulmOn()) botDirty = 1; else if ((gUlModTab == 0 || (gUlModTab == 4 && (gMotRec >= 0 || gMotOn[gUlModPg & 3]))) && (++mf2 % 3) == 0) botDirty = 1; } }
 		{ int m = page == 4; if (m != gShapeOn) { gShapeOn = m; gShDrag = -1; botDirty = 1; } }
 		{ int m = page == 10; if (m != gChainOn) { gChainOn = m; gChDrag = -1; botDirty = 1; } }
 		{ int m = (page >= 1 && page <= 4 || page == 10) && !gPads && !gAddEdit && gVoiceMode < 3; if (m != gPnl) { gPnl = m; gPnlDrag = -1; botDirty = 1; } }   // the PANEL
