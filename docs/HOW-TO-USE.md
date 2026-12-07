@@ -85,6 +85,7 @@ PADS page. Hold a pad for a chord, then add flavour with the circle pad.
 - **Push the circle pad.** Up adds a 7th, up-right a 9th, right a sus4 and left an inversion. Down flips major / minor. Let go and you're back to the plain chord.
 - **Let it play.** PROGRESSION plays the chords on the bars, CHORD ARP runs them up, down or at random, and the bass follows the chord. Chord and latch stay as they are when you change patches.
 - **Record it.** Press REC + PLAY, then hold a pad. It writes for as long as you hold it, slides included.
+- **DRUM PADS.** The button at the right of the strum strip turns the page into drum pads. The top of a pad is loud. LEVELS spreads one drum over 16 pads, RPT repeats a held pad, and REC records onto the grid. PERFORM has stutter, random, a tempo bend, mark / revert and a DJ filter. Hold a pad and the clock keeps running.
 
 ## 6. Drums
 
@@ -92,9 +93,12 @@ A 10-row drum sequencer, with its own sound editor for every drum.
 
 <img src="img/drums.png" width="400" alt="Drum grid">
 
-- **Tap steps.** Tap a step on or off, or drag along a row to paint. Tap a drum's name to hear it.
+- **Tap steps.** Tap a step on or off. Tap a drum's name to hear it.
 - **Hold a step.** Set its velocity, ratchet (1 to 4 hits) and a condition: chance, every 2nd loop, fills and more.
 - **Hold a drum's name.** This opens its sound: tune, pitch drop, decay, tone, drive, level and pan. Each row has its own length and rate, so rows can drift against each other.
+- **Row extras.** That sound screen also has the row's play order (reverse, ping-pong, random, stutter), its own swing, DICE for a new pattern, and SC to make it duck the synth.
+- **Paint with velocity.** Drag along a row from an empty step, moving up for louder and down for softer.
+- **Shake it.** In the DRUMS settings, set SHAKE to hit and record the picked row, or to mutate the beat.
 - **BEAT + kits.** BEAT steps through 30 rhythms, and asks before it replaces your own. The kits are 808, 909, lo-fi and chip, or put your own WAVs in `/3ds/syrup/kits`.
 
 ## 7. 4-track and tape sequencer

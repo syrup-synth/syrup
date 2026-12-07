@@ -444,3 +444,31 @@ SOUL WALK (walking bass, ii V I vi), DISCO OCTAVES (octaves, I vi IV V), HOUSE P
 
 ## Engine showcase pads (PAD style)
 TABLE TIDE (both tables scanning), GRAIN HALO (grains an octave up + shimmer), PRISM SHIFT (sync warp bending, stepped vowels; XY on the macros), SHIMMER DRIFT (shimmer reverb + tape echo).
+
+## DRUM PADS, PERFORM and the drum rows' new controls
+- **Painting with velocity** (DRUMS grid): press an empty step and drag along the row. Where your finger goes up or down sets each hit's velocity: the highest point is full and lower is softer, so dragging upward gives a rising ramp, downward a falling one and flat an even row. A lit step dragged straight up or down still sets its own velocity.
+- **The SOUND editor's new row** (hold a drum's name, or EDIT then the name):
+  - **ORDR** is the play order: FORWARD, REVERSE, PING-PONG, RANDOM or STUTTER (each step twice).
+  - **SWG** is the row's own swing (0-50%, on top of the transport's).
+  - **DICE** throws the row's hits again: as many as it had, at new places and velocities.
+  - **SC** makes the row a sidechain key: with PUMP RATE on KICK, its hits duck the synth. The kick is a key to start with.
+  - These settings are saved with the drums.
+- **PUMP REL** (MASTER FX, OTT block): how fast a KICK pump comes back: SHORT, MED (the old speed) or LONG.
+- **DJ FILTER / DJ RES** (MASTER FX, OTT block, and PERFORM): one knob. Left of centre is a low-pass and right of centre a high-pass; centre is off. It's on the synth bus, so it also filters the drums when CHIP > FX is on.
+- **SHAKE** (DRUMS settings):
+  - OFF.
+  - HIT + REC: shaking the console plays the picked row as hard as you shake. While REC or MIC TAP is on and the transport plays, the hit is also recorded.
+  - MUTATE: each shake mutates the beat (at most once a second; SELECT + L undoes).
+  - **SHAKE SENS** sets how hard a shake has to be. It works on the DRUMS page.
+- **DRUM PADS** (PADS page, the button at the right of the STRUM strip): the kit as 10 pads, where the top of a pad is loud. The bar along the top has:
+  - **CHORDS**: back to the chord pads.
+  - **LEVELS**: the last drum you hit spread over 16 pads, as 16 velocities (LV VEL) or 16 tunings from -8 to +7 (LV TUNE).
+  - **RPT**: note repeat at 1/8, 1/16 or 1/32 while a pad is held. It follows the transport's grid when that plays.
+  - **PERFORM**: the performance pads (below).
+  - **REC**: live record with the count-in. Hits land on the nearest step, and a LEVELS TUNE hit keeps its pitch on that step.
+- **PERFORM** (DRUM PADS): hold a pad. Everything rides the one transport: the clock runs on while you hold, and the drums are back in place when you let go.
+  - **STUT 1/4, 1/8, 1/16, 1/32**: the drums repeat the slice they were in.
+  - **RANDOM**: every row plays random steps.
+  - **SLOW / FAST**: bends the tempo up to 8% down or up, and it comes back when you let go.
+  - **MARK** keeps the drum grid as it is, and **REVERT** brings it back (SELECT + L undoes).
+  - **DJ FILTER**: a strip to drag, with a centre detent.
