@@ -3248,9 +3248,11 @@ static void seqFireAt(int idx, unsigned clock, int early, float off0) {
 	gSlideOn = n && (s->fl & 2);
 }
 static void seqFire(void) { seqFireAt(gSeqPos, gSeqClock, 0, gFireOff); }
+static void ulmClipOnBar(void);
 static void seqAdvance(void) {   // to the next step; at the end of the pattern the song or a queued pattern takes over
 	int len = gSeqLen < 1 ? 1 : gSeqLen;
 	gSeqPos++; gSeqClock++;
+	if ((gSeqClock & 15u) == 0) ulmClipOnBar();
 	if (gSeqPos >= len) {
 		gSeqPos = 0;
 		if (gSongOn && gSongLen > 0) {
@@ -8228,11 +8230,17 @@ static int gUlFold = 0, gUlGhost = 1;   // Scale Fold & Ghost Chord/Bass harmony
 static int gUlRollDrag = 0, gUlRollSl = -1;   // 1 overview drag, 2 note slider, 3 snap/zoom slider
 static int gUlHoldPreview = 0;   // A-button hold preview on SND/FX screens
 static u64 gUlClrArm = 0;
-static float gUlPopT = 0; static char gUlPopName[24], gUlPopVal[16];   // top-screen pop-up for ROLL sliders
+// Stage 4: SEQ > CLIP launcher state (launches existing piano roll patterns, drum grid, chord/bass, and tape 1-4 on bar boundaries)
+static s8 gUlClipPlay[8] = {0, -1, -1, -1, -1, -1, -1, -1};   // currently launched slot per part (-1 = stopped)
+static s8 gUlClipQ[8] = {-2, -2, -2, -2, -2, -2, -2, -2};     // queued for next bar (-2 = none, -1 = stop, 0..7 = slot)
+static int gUlClipBank = 0, gUlClipCol = 0, gUlClipRow = 0;   // bank 0 = S1-4, 1 = S5-8; cursor col 0..8, row 0..4
+static volatile int gUlClipDirty = 0;
+static void tapeVol(int t); static int gTpHave[4], gTpMute[4];
+static float gUlPopT = 0; static char gUlPopName[24], gUlPopVal[16];   // top-screen pop-up for ROLL/CLIP
 static void ulPop(const char* nm, const char* vl) { snprintf(gUlPopName, sizeof(gUlPopName), "%.20s", nm); snprintf(gUlPopVal, sizeof(gUlPopVal), "%.10s", vl); gUlPopT = 0.65f; }
 static const char* partLine(void); static int partBassNote(int deg, char c);
 static void liveRecToggle(void); static int ulmRecLit(void);
-static int ulmOn(void) { int p = gCurPage; return gUlm && !gPads && !gMixOn && !gAddEdit && gVoiceMode < 3 && ((p >= 1 && p <= 4) || p == 10 || (p == 7 && !gPatView && gSeqPart != 1 && gUlSeqTab == 0)); }
+static int ulmOn(void) { int p = gCurPage; return gUlm && !gPads && !gMixOn && !gAddEdit && gVoiceMode < 3 && ((p >= 1 && p <= 4) || p == 10 || (p == 7 && !gPatView && gSeqPart != 1 && (gUlSeqTab == 0 || gUlSeqTab == 2))); }
 static int ulmSec(void) { return gCurPage == 10 ? 2 : gCurPage == 7 ? 3 : 0; }   // 0 SND, 2 FX, 3 SEQ
 static void ulText(int cx, int y, const char* t, const u8* c) { text(cx - (int)strlen(t) * 4, y, t, 1, c[0], c[1], c[2]); }
 static void ulBtn(int x, int y, int w, int h, const char* t, int on) {   // a dark key; the lit one underlined in the accent
@@ -8577,6 +8585,252 @@ static void ulmPreviewTick(int base, int latch, u32* kDown, u32 kHeld, int* topD
 		*topDirty = 1;
 	}
 }
+static int ulmClipIsPlaying(int p) {   // live state of part 0..7 from the real engine
+	if (p == 0) return !gPartMute[0] && gSeqPlaying;
+	if (p == 1) return !gPartMute[1] && (gProg > 0 || partHasChords()) && gSeqPlaying;
+	if (p == 2) return !gPartMute[2] && gPadBass > 0 && gSeqPlaying;
+	if (p == 3) return !gPartMute[3] && gDrums && gSeqPlaying;
+	int t = p - 4; return gTpHave[t] && !gTpMute[t] && gTapePlay;
+}
+static int ulmClipAnyQueued(void) { for (int p = 0; p < 8; p++) if (gUlClipQ[p] != -2) return 1; return 0; }
+static void ulmClipApplyPart(int p, int q) {
+	if (p == 0) {
+		if (q < 0) { gPartMute[0] = 1; gUlClipPlay[0] = -1; }
+		else { gPartMute[0] = 0; if (q < NPAT && q != gPatCur) patSwitch(q); gUlClipPlay[0] = (s8)q; }
+	} else if (p == 1) {
+		if (q < 0) { gPartMute[1] = 1; gUlClipPlay[1] = -1; }
+		else { gPartMute[1] = 0; gProg = (q % 7) + 1; gProgAuto = 1; gUlClipPlay[1] = (s8)q; }
+	} else if (p == 2) {
+		if (q < 0) { gPartMute[2] = 1; gUlClipPlay[2] = -1; }
+		else { gPartMute[2] = 0; gPadBass = (q % 5) + 1; gUlClipPlay[2] = (s8)q; }
+	} else if (p == 3) {
+		if (q < 0) { gPartMute[3] = 1; gUlClipPlay[3] = -1; }
+		else { gPartMute[3] = 0; if (!gDrums) { gDrums = 1; drumsChanged(); } gUlClipPlay[3] = (s8)q; }
+	} else if (p >= 4 && p < 8) {
+		int t = p - 4;
+		if (q < 0) { gTpMute[t] = 1; tapeVol(t); gUlClipPlay[p] = -1; }
+		else { gTpMute[t] = 0; tapeVol(t); if (gTpHave[t] && !gTapePlay && gTapeRec < 0) tapeStartPlay(-1); gUlClipPlay[p] = gTpHave[t] ? (s8)q : -1; }
+	}
+}
+static void ulmClipOnBar(void) {   // fires on exact bar boundary (gSeqClock % 16 == 0)
+	int ch = 0;
+	for (int p = 0; p < 8; p++) if (gUlClipQ[p] != -2) {
+		ulmClipApplyPart(p, gUlClipQ[p]);
+		gUlClipQ[p] = -2; ch = 1;
+	}
+	if (ch) gUlClipDirty = 1;
+}
+static void ulmClipQueuePart(int p, int slot) {   // slot: -1 stop, 0..7 scene
+	if (p < 0 || p >= 8) return;
+	if (!gSeqPlaying) {
+		ulmClipApplyPart(p, slot); gUlClipQ[p] = -2;
+		if (slot >= 0) transportToggle();
+	} else {
+		gUlClipQ[p] = (s8)slot;
+	}
+	gUlClipDirty = 1;
+}
+static void ulmClipQueueScene(int sc) {
+	for (int p = 0; p < 8; p++) {
+		if (p >= 4 && !gTpHave[p - 4]) continue;   // leave empty tape tracks untouched
+		if (!gSeqPlaying) { ulmClipApplyPart(p, sc); gUlClipQ[p] = -2; }
+		else gUlClipQ[p] = (s8)sc;
+	}
+	if (!gSeqPlaying) transportToggle();
+	char b[12]; snprintf(b, sizeof(b), "SCN %d", sc + 1); ulPop(gSeqPlaying ? "NEXT BAR" : "LAUNCH", b);
+	gUlClipDirty = 1;
+}
+static void ulmClipStopAll(void) {
+	int anyQ = 0;
+	for (int p = 0; p < 8; p++) if (gUlClipQ[p] == -1) anyQ = 1;
+	if (!gSeqPlaying || anyQ) {
+		for (int p = 0; p < 8; p++) { ulmClipApplyPart(p, -1); gUlClipQ[p] = -2; }
+		if (gSeqPlaying) transportToggle();
+		ulPop("CLIP", "STOPPED");
+	} else {
+		for (int p = 0; p < 8; p++) gUlClipQ[p] = -1;
+		ulPop("NEXT BAR", "STOP ALL");
+	}
+	gUlClipDirty = 1;
+}
+static void drawUlmClipBody(void) {
+	static const char* COL[8] = {"SYN", "CHD", "BAS", "DRM", "T1", "T2", "T3", "T4"};
+	const int HY = 26, HH = 16, GY = 43, RH = 33, SY = 178, SH = 20, CW = 30, SW = 32;
+	int solo = gSoloAny();
+	// Part headers: tap = MUTE, B+tap = SOLO
+	for (int c = 0; c < 8; c++) {
+		int x = UL_X0 + c * CW;
+		int muted = c < 4 ? gPartMute[c] : gTpMute[c - 4];
+		int sol = gPartSolo[c], dim = muted || (solo && !sol);
+		rectP(x + 1, HY, CW - 2, HH, sol ? UC_ACC : UC_EDGE);
+		rectP(x + 2, HY + 1, CW - 4, HH - 2, sol ? UC_ACC : UC_BTN);
+		ulText(x + CW / 2, HY + 4, COL[c], sol ? UC_INK : dim ? UC_DIM : UC_HI);
+		if (muted) rectP(x + 4, HY + HH / 2, CW - 8, 1, UC_REC);
+	}
+	rectP(UL_X0 + 8 * CW + 1, HY, SW - 2, HH, UC_EDGE); rectP(UL_X0 + 8 * CW + 2, HY + 1, SW - 4, HH - 2, UC_RAIL);
+	ulText(UL_X0 + 8 * CW + SW / 2, HY + 4, "SCN", UC_ACC);
+	// 4 visible scenes (bank 0 = 1..4, bank 1 = 5..8)
+	int baseSc = gUlClipBank * 4;
+	for (int r = 0; r < 4; r++) {
+		int sc = baseSc + r, y = GY + r * RH;
+		for (int c = 0; c < 8; c++) {
+			int x = UL_X0 + c * CW;
+			int has = c == 0 ? patUsed(sc) : c < 4 ? 1 : gTpHave[c - 4];
+			int play = ulmClipIsPlaying(c) && (c == 0 ? gPatCur == sc : gUlClipPlay[c] == sc);
+			int qd = gUlClipQ[c] == sc;
+			int cur = (gUlClipCol == c && gUlClipRow == r);
+			rectP(x + 1, y, CW - 2, RH - 2, cur ? UC_HI : qd ? UC_ACC : play ? UC_ACC : UC_EDGE);
+			rectP(x + 2, y + 1, CW - 4, RH - 4, play ? UC_ACC : UC_BTN);
+			if (qd && !play) { outlineP(x + 3, y + 2, CW - 6, RH - 6, UC_ACC); }
+			char lb[6];
+			if (!has && c >= 4) snprintf(lb, sizeof(lb), "--");
+			else if (c == 0) snprintf(lb, sizeof(lb), "P%d", sc + 1);
+			else if (c == 1) snprintf(lb, sizeof(lb), "C%d", sc + 1);
+			else if (c == 2) snprintf(lb, sizeof(lb), "B%d", sc + 1);
+			else if (c == 3) snprintf(lb, sizeof(lb), "D%d", sc + 1);
+			else snprintf(lb, sizeof(lb), "T%d", c - 3);
+			ulText(x + CW / 2, y + (RH - 10) / 2, lb, play ? UC_INK : qd ? UC_ACC : has ? UC_TXT : UC_DIM);
+		}
+		// Scene launch button column
+		int sx = UL_X0 + 8 * CW, cur = (gUlClipCol == 8 && gUlClipRow == r);
+		rectP(sx + 1, y, SW - 2, RH - 2, cur ? UC_HI : UC_ACC);
+		rectP(sx + 2, y + 1, SW - 4, RH - 4, UC_BTN);
+		char sl[6]; snprintf(sl, sizeof(sl), ">%d", sc + 1);
+		ulText(sx + SW / 2, y + (RH - 10) / 2, sl, UC_ACC);
+	}
+	// Stop row: 8 per-part stop buttons + ALL stop
+	for (int c = 0; c < 8; c++) {
+		int x = UL_X0 + c * CW, qst = gUlClipQ[c] == -1, cur = (gUlClipCol == c && gUlClipRow == 4);
+		rectP(x + 1, SY, CW - 2, SH, cur ? UC_HI : qst ? UC_REC : UC_EDGE);
+		rectP(x + 2, SY + 1, CW - 4, SH - 2, qst ? UC_REC : UC_BTN);
+		rectP(x + CW / 2 - 3, SY + SH / 2 - 3, 6, 6, qst ? UC_INK : UC_DIM);
+	}
+	{ int sx = UL_X0 + 8 * CW, cur = (gUlClipCol == 8 && gUlClipRow == 4);
+	  rectP(sx + 1, SY, SW - 2, SH, cur ? UC_HI : UC_REC);
+	  rectP(sx + 2, SY + 1, SW - 4, SH - 2, UC_BTN);
+	  ulText(sx + SW / 2, SY + 6, "ALL", UC_RECT); }
+	// Hint / quantize bar
+	{ char st[40]; snprintf(st, sizeof(st), ulmClipAnyQueued() ? "QUANT: 1 BAR  |  QUEUED NEXT BAR" : "QUANT: 1 BAR  |  HDR=MUTE B=SOLO");
+	  text(UL_X0 + 4, 203, st, 1, RGB3(ulmClipAnyQueued() ? UC_ACC : UC_DIM)); }
+	// Page bar: SCENES 1-4 | SCENES 5-8
+	rectP(UL_RAIL, UL_BAR_Y, 320 - UL_RAIL, 1, UC_LINE);
+	ulBtn(UL_X0 + 2, UL_BAR_Y + 3, UL_W / 2 - 4, 20, "SCENES 1-4", gUlClipBank == 0);
+	ulBtn(UL_X0 + UL_W / 2 + 2, UL_BAR_Y + 3, UL_W / 2 - 4, 20, "SCENES 5-8", gUlClipBank == 1);
+}
+static int ulmClipTouch(int x, int y, int press, int release) {
+	if (release || !press) return 0;
+	const int HY = 26, HH = 16, GY = 43, RH = 33, SY = 178, SH = 20, CW = 30;
+	if (y >= UL_BAR_Y) { gUlClipBank = (x - UL_X0) >= UL_W / 2 ? 1 : 0; return 1; }
+	if (x < UL_X0) return 0;
+	int col = (x - UL_X0) / CW; if (col > 8) col = 8;
+	if (y >= HY && y < HY + HH && col < 8) {   // part header: tap = MUTE, B+tap = SOLO
+		if (hidKeysHeld() & KEY_B) {
+			gPartSolo[col] = !gPartSolo[col];
+			for (int t = 0; t < 4; t++) tapeVol(t);
+			ulPop("SOLO", gPartSolo[col] ? "ON" : "OFF");
+		} else {
+			if (col < 4) gPartMute[col] = !gPartMute[col];
+			else { gTpMute[col - 4] = !gTpMute[col - 4]; tapeVol(col - 4); }
+			int m = col < 4 ? gPartMute[col] : gTpMute[col - 4];
+			ulPop("PART", m ? "MUTED" : "ON");
+		}
+		return 1;
+	}
+	if (y >= GY && y < GY + 4 * RH) {
+		int r = (y - GY) / RH; if (r < 0) r = 0; if (r > 3) r = 3;
+		int sc = gUlClipBank * 4 + r;
+		gUlClipCol = col; gUlClipRow = r;
+		if (col == 8) ulmClipQueueScene(sc);
+		else {
+			ulmClipQueuePart(col, sc);
+			char b[12]; snprintf(b, sizeof(b), "SCN %d", sc + 1); ulPop(gSeqPlaying ? "QUEUED" : "PLAY", b);
+		}
+		return 1;
+	}
+	if (y >= SY && y < SY + SH) {
+		gUlClipCol = col; gUlClipRow = 4;
+		if (col == 8) ulmClipStopAll();
+		else { ulmClipQueuePart(col, -1); ulPop(gSeqPlaying ? "NEXT BAR" : "PART", "STOP"); }
+		return 1;
+	}
+	return 0;
+}
+static int ulmClipInput(u32* kDown, int* topDirty, int* botDirty) {
+	int dirty = 0;
+	if (*kDown & KEY_DLEFT) { gUlClipCol = (gUlClipCol + 8) % 9; dirty = 1; }
+	if (*kDown & KEY_DRIGHT) { gUlClipCol = (gUlClipCol + 1) % 9; dirty = 1; }
+	if (*kDown & KEY_DUP) { gUlClipRow = (gUlClipRow + 4) % 5; dirty = 1; }
+	if (*kDown & KEY_DDOWN) { gUlClipRow = (gUlClipRow + 1) % 5; dirty = 1; }
+	if (*kDown & (KEY_L | KEY_R)) { gUlClipBank ^= 1; dirty = 1; }
+	if (*kDown & KEY_A) {
+		if (gUlClipRow == 4) { if (gUlClipCol == 8) ulmClipStopAll(); else ulmClipQueuePart(gUlClipCol, -1); }
+		else { int sc = gUlClipBank * 4 + gUlClipRow; if (gUlClipCol == 8) ulmClipQueueScene(sc); else ulmClipQueuePart(gUlClipCol, sc); }
+		dirty = 1;
+	}
+	if (*kDown & KEY_B) {
+		if (gUlClipCol < 8) ulmClipQueuePart(gUlClipCol, -1);
+		else ulmClipStopAll();
+		dirty = 1;
+	}
+	*kDown &= ~(KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT | KEY_A | KEY_B | KEY_L | KEY_R);
+	if (dirty) { *topDirty = 1; *botDirty = 1; }
+	return dirty;
+}
+static void drawUlmTopClip(void) {   // top screen for SEQ > CLIP: bar countdown + 8-part live playing/queued matrix
+	const int X0 = 8, W = 296;
+	int barStep = gSeqPlaying ? (int)(gSeqClock & 15u) : 0, anyQ = ulmClipAnyQueued();
+	// Bar quantize countdown ruler
+	rectP(X0, 24, W, 12, UC_BTN);
+	if (gSeqPlaying) rectP(X0, 24, (barStep + 1) * W / 16, 3, UC_ACC);
+	for (int b = 0; b < 4; b++) {
+		int bx = X0 + b * (W / 4);
+		if (b) rectP(bx, 24, 1, 12, UC_LINE);
+		char bn[4]; snprintf(bn, sizeof(bn), "%d", b + 1); text(bx + 4, 27, bn, 1, RGB3(gSeqPlaying && barStep / 4 == b ? UC_HI : UC_DIM));
+	}
+	if (anyQ) {
+		rectP(X0 + W - 76, 25, 74, 10, UC_ACC);
+		text(X0 + W - 72, 26, "NEXT BAR", 1, RGB3(UC_INK));
+	}
+	// Column labels
+	text(X0, 42, "PART", 1, RGB3(UC_DIM));
+	text(X0 + 68, 42, "PLAYING", 1, RGB3(UC_DIM));
+	text(X0 + 188, 42, "NEXT", 1, RGB3(UC_DIM));
+	rectP(X0, 52, W, 1, UC_LINE);
+	static const char* PN[8] = {"SYNTH", "CHORD", "BASS", "DRUMS", "TAPE 1", "TAPE 2", "TAPE 3", "TAPE 4"};
+	int solo = gSoloAny();
+	for (int p = 0; p < 8; p++) {
+		int y = 56 + p * 22;
+		int play = ulmClipIsPlaying(p), q = gUlClipQ[p];
+		int muted = p < 4 ? gPartMute[p] : gTpMute[p - 4], sol = gPartSolo[p];
+		rectP(X0, y, W, 19, p == gUlClipCol ? UC_RAIL : UC_BTN);
+		rectP(X0, y, 3, 19, play ? UC_ACC : q >= 0 ? UC_ACC : UC_EDGE);
+		text(X0 + 7, y + 6, PN[p], 1, RGB3(sol ? UC_ACC : muted || (solo && !sol) ? UC_DIM : UC_HI));
+		// NOW PLAYING pill
+		char curS[16];
+		if (p >= 4 && !gTpHave[p - 4]) snprintf(curS, sizeof(curS), "EMPTY");
+		else if (muted) snprintf(curS, sizeof(curS), "MUTED");
+		else if (!play) snprintf(curS, sizeof(curS), "STOP");
+		else if (p == 0) snprintf(curS, sizeof(curS), "PAT %d", gPatCur + 1);
+		else if (p == 1) snprintf(curS, sizeof(curS), "PROG %d", gProg);
+		else if (p == 2) snprintf(curS, sizeof(curS), "LINE %d", gPadBass);
+		else if (p == 3) snprintf(curS, sizeof(curS), "DRUM GRID");
+		else snprintf(curS, sizeof(curS), "LOOP");
+		rectP(X0 + 68, y + 3, 98, 13, play ? UC_ACC : UC_RAIL);
+		text(X0 + 73, y + 6, curS, 1, RGB3(play ? UC_INK : UC_DIM));
+		// NEXT (QUEUED) pill
+		if (q != -2) {
+			char nS[16];
+			if (q < 0) snprintf(nS, sizeof(nS), "STOP");
+			else if (p == 0) snprintf(nS, sizeof(nS), "PAT %d", q + 1);
+			else snprintf(nS, sizeof(nS), "SCN %d", q + 1);
+			text(X0 + 172, y + 6, ">", 1, RGB3(UC_ACC));
+			rectP(X0 + 186, y + 3, 102, 13, q < 0 ? UC_REC : UC_ACC);
+			text(X0 + 192, y + 6, nS, 1, RGB3(UC_INK));
+		} else {
+			text(X0 + 188, y + 6, "--", 1, RGB3(UC_DIM));
+		}
+	}
+}
 static int ulmPages(UlPage* o, int* cur) {   // the slider pages of this tab (2 at most, ENV has 4)
 	if (ulmSec() == 0 && gCurPage == 4 && (gPnlSub[1] & 3)) {
 		o[0] = (UlPage){&PNL_FILT[1], 0, 5, "ENV 1"}; o[1] = (UlPage){&PNL_FILT[2], 0, 5, "ENV 2"};
@@ -8617,7 +8871,7 @@ static void drawUlm(void) {
 		ulText(x + tw / 2, 7, t, on ? UC_HI : UC_DIM);
 	}
 	rectP(UL_RAIL, UL_TAB_H - 1, 320 - UL_RAIL, 1, UC_LINE);
-	if (sec == 3) { drawUlmRollBody(); return; }
+	if (sec == 3) { if (gUlSeqTab == 2) drawUlmClipBody(); else drawUlmRollBody(); return; }
 	UlPage P[4]; int cur = 0, np = ulmPages(P, &cur); const UlPage* pg = &P[cur];
 	// the choices (TABLE, WARP, FILTER TYPE...): a name and its value, tap for the list
 	const PnlSub* S = pg->s; int nc = pnlChoices(S);
@@ -8684,7 +8938,7 @@ static int ulmTouch(int x, int y, int press, int release) {   // 1 = redraw
 		if (sec == 3) {
 			if (i == 0) { gUlSeqTab = 0; gPatView = 0; gSeqPart = 0; gPageWant = 7; }
 			else if (i == 1) { gPageWant = 11; }
-			else if (i == 2) { gPatView = 1; gPageWant = 7; }
+			else if (i == 2) { gUlSeqTab = 2; gPatView = 0; gSeqPart = 0; gPageWant = 7; }
 			else if (i == 3) { gPageWant = 6; }
 			else { gMixOn = 1; }
 			return 1;
@@ -8694,7 +8948,7 @@ static int ulmTouch(int x, int y, int press, int release) {   // 1 = redraw
 		else { if (!(gPnlSub[1] & 3)) gPnlSub[1] = 1; gPageWant = 4; }
 		return 1;
 	}
-	if (sec == 3) return ulmRollTouch(x, y, 1, 0);
+	if (sec == 3) return gUlSeqTab == 2 ? ulmClipTouch(x, y, 1, 0) : ulmRollTouch(x, y, 1, 0);
 	UlPage P[4]; int cur = 0, np = ulmPages(P, &cur); const UlPage* pg = &P[cur]; const PnlSub* S = pg->s;
 	if (y >= UL_BAR_Y) {   // the slider pages
 		int i = (x - UL_X0) * np / UL_W; i = i < 0 ? 0 : i >= np ? np - 1 : i; gPnlHotP = NULL;
@@ -8736,6 +8990,10 @@ static void drawUlmTop(void) {
 	  text(172, 6, "PAT", 1, RGB3(UC_DIM)); snprintf(st, sizeof(st), "%d", gPatCur + 1); text(200, 6, st, 1, RGB3(UC_TXT));
 	  text(224, 6, "STEP", 1, RGB3(UC_DIM)); snprintf(st, sizeof(st), "%02d/%02d", gSeqPos >= 0 ? gSeqPos + 1 : 0, len); text(260, 6, st, 1, RGB3(UC_TXT));
 	  snprintf(st, sizeof(st), "%dV %d%%", voices, cpuPct()); text(394 - (int)strlen(st) * 8, 6, st, 1, RGB3(UC_DIM)); }
+	// SEQ > CLIP uses the top screen for the live playing / next-bar part matrix; other pages show the FL piano roll
+	if (sec == 3 && gUlSeqTab == 2) {
+		drawUlmTopClip();
+	} else {
 	// viewport: synced 1:1 with SEQ > ROLL overview box, or full pattern on SND / FX
 	int len = gSeqLen < 1 ? 1 : gSeqLen > NSTEP ? NSTEP : gSeqLen;
 	int vs = 0, vis = len;
@@ -8847,6 +9105,7 @@ static void drawUlmTop(void) {
 		rectP(x, rtop, 2, rh * rows, UC_HI);
 		for (int i = 0; i < 4; i++) rectP(x - 3 + i, 23 + i, 8 - 2 * i, 1, UC_HI);
 	}
+	}
 	// the page map: where the bottom screen is
 	{ const int MX = 400 - 90; static const char* RN[4] = {"SND", "MOD", "FX", "SEQ"};
 	  static const char* C[4][5] = {{"OSCA", "OSCB", "SUB", "FILT", "ENV"}, {"LFO", "ENV", "MTRX", "MACR", "MOTN"}, {"LOFI", "MOD", "EQ", "SPAC", "OTT"}, {"ROLL", "DRUM", "CLIP", "KEYS", "MIX"}};
@@ -8856,7 +9115,10 @@ static void drawUlmTop(void) {
 		for (int c2 = 0; c2 < 5; c2++) { int on = r == sr && c2 == sc, x = MX + c2 * 17; rectP(x, y + 10, 15, 10, on ? UC_ACC : UC_RAIL); } }
 	  { char t[24]; snprintf(t, sizeof(t), "%s", C[sr][sc]); const char* pre = sr == 2 ? "FX >" : sr == 3 ? "SEQ>" : "SND>";
 	    text(MX, 146, pre, 1, RGB3(UC_DIM)); text(MX + 40, 146, t, 1, RGB3(UC_HI)); }
-	  if (sec == 3) {
+	  if (sec == 3 && gUlSeqTab == 2) {
+		char ln[16]; snprintf(ln, sizeof(ln), "BANK %s", gUlClipBank ? "5-8" : "1-4"); text(MX, 162, ln, 1, RGB3(UC_ACC));
+		text(MX, 176, ulmClipAnyQueued() ? "QUEUED" : "READY", 1, RGB3(ulmClipAnyQueued() ? UC_ACC : UC_DIM));
+	  } else if (sec == 3) {
 		static const char* TL[6] = {"DRAW", "PAINT", "SLICE", "SEL", "ERASE", "MUTE"};
 		char nn[8], ln[16]; ulNoteName(gUlCurN, nn);
 		text(MX, 162, TL[gUlTool], 1, RGB3(UC_ACC));
@@ -8867,12 +9129,12 @@ static void drawUlmTop(void) {
 		text(MX, 162, "PATCH", 1, RGB3(UC_DIM)); { char pn[12]; snprintf(pn, sizeof(pn), "%.10s", gPatchName); text(MX, 174, pn, 1, RGB3(gEdited ? UC_RECT : UC_ACC)); }
 		if (gUlHoldPreview) text(MX, 190, "A:HOLD", 1, RGB3(UC_ACC));
 	  } }
-	// the value pop-up (Param or ROLL slider)
+	// the value pop-up (Param or ROLL/CLIP)
 	if ((gCallT > 0 && gCallP) || gUlPopT > 0) {
 		char nm[24], v[24];
 		if (gUlPopT > 0) { snprintf(nm, sizeof(nm), "%.20s", gUlPopName); snprintf(v, sizeof(v), "%.7s", gUlPopVal); }
 		else { const Param* p = (const Param*)gCallP; paramFmt(p, v, sizeof(v)); if (strlen(v) > 7) v[7] = 0; snprintf(nm, sizeof(nm), "%.20s", p->name); }
-		int bw = 180, bx = RX + RW / 2 - bw / 2, by = 82;
+		int bw = 180, bx = 29 + 275 / 2 - bw / 2, by = 82;
 		rectP(bx, by, bw, 64, UC_ACC); rectP(bx + 2, by + 2, bw - 4, 60, UC_BTN);
 		ulText(bx + bw / 2, by + 8, nm, UC_TXT);
 		text(bx + bw / 2 - (int)strlen(v) * 12, by + 26, v, 3, RGB3(UC_HI));
@@ -14782,9 +15044,10 @@ int main(void) {
 			}
 		}
 		if (ulmOn() && !gStartMenu && !gLs && !gThemePick && !gPhoneLink && !(kHeld & KEY_SELECT)) {
-			if (ulmSec() == 3) ulmRollInput(dt, &kDown, &kHeld, &topDirty, &botDirty);
+			if (ulmSec() == 3) { if (gUlSeqTab == 2) ulmClipInput(&kDown, &topDirty, &botDirty); else ulmRollInput(dt, &kDown, &kHeld, &topDirty, &botDirty); }
 			else ulmPreviewTick(48 + 12 * oct, latch, &kDown, kHeld, &topDirty);
 		} else if (gUlHoldPreview) { gUlHoldPreview = 0; if (!latch) playSet(NULL, 0, 0.8f); }
+		if (gUlClipDirty) { gUlClipDirty = 0; topDirty = botDirty = 1; }
 		if (gUlPopT > 0) { gUlPopT -= dt; if (gUlPopT <= 0) { gUlPopT = 0; topDirty = 1; } }
 		if (gCtl && (kDown & KEY_X)) { page = navStep(page, 1); topDirty = 1; }   // CLASSIC: X / Y pages, A chord, B latch (DEVICE: A B X Y are the settings list's)
 		if (gCtl && (kDown & KEY_Y)) { page = navStep(page, -1); topDirty = 1; }
