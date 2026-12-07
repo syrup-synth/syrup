@@ -5774,7 +5774,7 @@ static int histStep(int undo) {   // 0 nothing to do, 1 pattern, 2 patch, 3 drum
 }
 static int gLvN = 0, gLvNote[4], gLvStep = 0; static float gLvT0 = 0;   // the notes being held while recording live
 static int gRecFirst = 0; static void recOnNote(void); static void liveRecToggle(void); static void liveRecStop(void); static void liveDown(const int* notes, int n, float vel); static void liveUp(void); static void liveAdd(const int* notes, int n, float vel);
-static void drumRecHit(int r, float vel); static int gDgEd = 0, gDgShift = 0; static void drawDgEd(void); static void drawDrumGrid(void); static int drumGridTouch(int x, int y, int press); static int drumGridRelease(void);
+static void drumRecHit(int r, float vel); static void padDrumHit(int d, float v, int tune); static int gDgEd = 0, gDgShift = 0; static void drawDgEd(void); static void drawDrumGrid(void); static int drumGridTouch(int x, int y, int press); static int drumGridRelease(void);
 static void drawPatView(void); static void drawTapeView(void); static int tapeTouch(int x, int y, int press, int release); static void tapeSeqStarted(void);
 static void drawStepEd(void);
 // PIANO ROLL (SEQ page, the whole bottom screen): pitch up the side with a keyboard, the 16 steps across.
@@ -6509,6 +6509,14 @@ static void outline(int x, int y, int w, int h, u8 r, u8 g, u8 b) { rect(x, y, w
 // the key; where you touch a pad picks the chord: low = triad, middle = 7th, high = 9th; left edge = inversion,
 // right edge = sus4. Slide across the STRUM strip to strum the last chord like an autoharp.
 static int gPads = 0, gPadSel = -1, gPadN = 0, gPadNotes[4], gStrumZone = -1;
+// DRUM PADS (the PADS page's other face, from Butter): the kit as pads you hit (top of a pad = loud), 16 LEVELS (one drum at
+// 16 velocities or tunings), NOTE REPEAT while a pad is held, and REC with the count-in. PERFORM: STUTTER, RANDOM, SLOW /
+// FAST (a tempo bend), MARK / REVERT and the DJ FILTER - all on the one transport (the drums repeat, the clock runs on)
+static int gPadDrum = 0, gPadPerf = 0, gPadLev = 0, gPadLevDrum = 0, gNrRate = 0, gPadHeld = -1;
+static volatile int gNrDrum = -1, gNrTune = 0, gNrSync = 0; static volatile float gNrVel = 0.8f;
+static volatile int gStut = 0, gPerfRnd = 0; static int gVari = 0, gVariBase = 0, gMarkOK = 0; static u8 gMarkBuf[DSNAP];
+static const char* PLEV_NAMES[3] = {"LEVELS", "LV VEL", "LV TUNE"}; static const char* NR_NAMES[4] = {"RPT OFF", "RPT 1/8", "RPT 1/16", "RPT 1/32"};
+static void drawDrumPads(void); static int drumPadsTouch(int x, int y, int press); static void drumPadsUp(void); static void padDrumHit(int d, float v, int tune);
 static struct { int note; float t; } gStrumOff[24]; static int gStrumOffN = 0, gStrumLastS = -1;
 #define STRUM_MAX 6
 // STRUM VOICES: how many strummed strings ring at once. Never more than the free DSP channels allow after the chord
@@ -6702,6 +6710,7 @@ static void drawPads(int base) {
 	rect(2, STRUM_Y, 316, sh, RGB3(TH->kbBg));
 	for (int z = 0; z < 24; z++) { int x = 2 + z * 316 / 24; rect(x + 6, STRUM_Y + 2, 1, sh - 4, z == gStrumZone ? TH->keyOn[0] : TH->line[0], z == gStrumZone ? TH->keyOn[1] : TH->line[1], z == gStrumZone ? TH->keyOn[2] : TH->line[2]); }
 	text(6, STRUM_Y + 3, "STRUM", 1, RGB3(TH->dim));
+	rectP(240, STRUM_Y + 2, 76, 14, TH->tab); text(242, STRUM_Y + 5, "DRUM PADS", 1, RGB3(TH->tabTxt));   // the other face of the page
 }
 // SLIDE waits for the finger to settle: pads crossed on the way (under PAD_SETTLE ms) don't play, the chord it stops on
 // does (and letting go on one plays it, for LATCH / REC). gPadPend: a chord the finger is on but hasn't settled on yet.
@@ -6755,6 +6764,7 @@ static int padsTouch(int base, int x, int y, int press, float* velOut) {   // 1 
 		progGo(base, k, 0); *velOut = 0.8f;
 		return 1;
 	}
+	if (press && x >= 238 && y < STRUM_Y + 18) { gPadDrum = 1; gPadPerf = 0; playSet(NULL, 0, 0.8f); say("DRUM PADS: TOP OF A PAD = LOUD (CHORDS: BACK)"); return 1; }
 	if (gPadSel < 0) { gPadSel = 0; gPadN = padChord(base, 0, 0, 1, gPadNotes); }
 	int z = (x - 2) * 24 / 316; if (z < 0) z = 0; if (z > 23) z = 23;
 	if (z == gStrumZone) return 0;
@@ -8119,7 +8129,7 @@ static void drawBottomMain(int base, const u8* on, int helpOn, int latch) {
 		}
 	}
 	if (gMixOn) { drawPanelTabs(); drawMixer(); return; }   // MIX: the strips (or the tape)
-	if (gPads && !gGridOn) { drawPads(base); return; }   // chord pads take the whole screen under the tabs
+	if (gPads && !gGridOn) { if (gPadDrum) drawDrumPads(); else drawPads(base); return; }   // chord pads take the whole screen under the tabs
 	if (gModOn) { drawModView(); return; }               // MOD page: route / drawn LFOs / motion
 	if (gGridOn) { drawGrid(); return; }   // the piano roll takes the whole screen under the tabs
 	if (gDrumOnB) { drawDrumGrid(); if (gDgEd) drawDgEd(); else drawPartStrip(); return; }   // so does the drum sequencer
@@ -12669,7 +12679,7 @@ static u8 gDrRat[10][DSTEP], gDrCond[10][DSTEP], gDrRate[10], gDrLen[10] = {16, 
 static u8 gDrDir[10], gDrSwg[10];   // each row's PLAY ORDER and its own SWING (0-5: 0-50%), on top of the transport's
 static const char* DDIR_NAMES[NDDIR] = {"FORWARD", "REVERSE", "PING-PONG", "RANDOM", "STUTTER"};
 static int drumDirIdx(int r, long long n, int L, int* cyc) {   // tick n of a row -> the step it plays
-	int d = gDrDir[r] % NDDIR; if (L < 1) L = 1;
+	int d = gPerfRnd ? 3 : gDrDir[r] % NDDIR; if (L < 1) L = 1;   // (PERFORM RANDOM: every row, while held)
 	switch (d) {
 	case 1: *cyc = (int)(n / L); return L - 1 - (int)(n % L);
 	case 2: { if (L < 2) { *cyc = (int)n; return 0; } int P = 2 * L - 2, q = (int)(n % P); *cyc = (int)(n / P); return q < L ? q : P - q; }
@@ -13148,6 +13158,13 @@ static void drumTick(float dt) {   // audio thread: 16th-note clock, follows the
 	if (clk == 0 && frac < 0.05f && startClk != 0) { for (int r = 0; r < 10; r++) { last[r] = -1; ratLeft[r] = 0; pre[r] = 0; } }
 	startClk = clk;
 	double pos16 = gSeqPlaying ? ((double)clk + frac) * seqDiv() : (double)clk + frac;   // the sequence's steps may be 32nds or 8ths
+	{ static long long nrLast = -1; static const double NRM[4] = {0, 0.5, 1, 2};   // NOTE REPEAT on the transport's grid
+	  if (gNrDrum >= 0 && gNrRate) { long long q = (long long)(pos16 * NRM[gNrRate] + 1e-6); if (gNrSync) { gNrSync = 0; nrLast = q; } else if (q != nrLast) { nrLast = q; padDrumHit(gNrDrum, gNrVel, gNrTune); any = 1; } } }
+	{ static int was = 0; static double s0; static long long cy = -1;   // STUTTER: the drums go round the slice they were in; the clock carries on
+	  if (gStut) { double len = 4.0 / (1 << (gStut - 1)); if (!was) { s0 = floor(pos16 / len + 1e-6) * len; cy = -1; was = 1; }
+		double dp = pos16 - s0; if (dp < 0) dp = 0; long long c = (long long)(dp / len); if (c != cy) { cy = c; for (int r = 0; r < 10; r++) { last[r] = -1; ratLeft[r] = 0; } }
+		pos16 = s0 + (dp - c * len); }
+	  else if (was) { was = 0; for (int r = 0; r < 10; r++) { last[r] = (long long)(pos16 * DRATE[gDrRate[r]] + 1e-6); ratLeft[r] = 0; } } }   // let go: back where the beat is, from its next step
 	static float ratTn[10];
 	for (int r = 0; r < 10; r++) {
 		if (r < 3 && *DPAT[r] == EU_IDX[r]) { gDrIdx[r] = -1; continue; }
@@ -14012,13 +14029,15 @@ static int drumGridRelease(void) {   // the stylus came up
 	gHoldR = -1; gHoldOff = 0; gHoldVel = 0;
 	return d;
 }
+static volatile int gRecTune = 99;   // (99: a recorded hit leaves the step's TUNE as it is)
 static void drumRecHit(int r, float vel) {   // a hit played live onto row r, at the step it's nearest (MIC TAP, or a drum's name tapped while recording)
 	int st = gDrIdx[r] >= 0 ? gDrIdx[r] : (gDrumStep < 0 ? 0 : gDrumStep);   // the row's own step (its RATE / LENGTH)
 	int L = gDrLen[r] < 1 ? 16 : gDrLen[r];
 	if (gSeqPlaying && gDrRate[r] == 0) { float l = stepLenClk(gSeqClock); if (gSeqPh > l * 0.5f) st = (st + 1) % L; }   // nearest 16th: a hit just before the step lands on it
 	else if (!gSeqPlaying && gDrRate[r] == 0) { float len = (gDrumStep & 1) ? 1.0f - gSwing : 1.0f + gSwing; if (gDrumPh > len * 0.5f) st = (st + 1) % L; }
 	drumRowToMine(r); if (r >= 3) gDrumX[r - 3][st] = (u8)(vel * 255); else gMyDrum[r][st] = (u8)(vel * 255); gDrumSaveDue = 1;
-	if (gCsndOK) { if (gDrumCh[0] < 0) drumPickChannels(); drumHit(DG_DRUM[r], vel); csndExecCmds(false); }
+	if (gRecTune != 99) gDrTn[r][st] = (s8)gRecTune;   // 16 LEVELS TUNE: the step keeps the pitch it was hit at
+	if (gCsndOK) { if (gDrumCh[0] < 0) drumPickChannels(); gDrStepTune = gRecTune != 99 ? gRecTune : 0; drumHit(DG_DRUM[r], vel); gDrStepTune = 0; csndExecCmds(false); }
 }
 static void shakeDrumTick(u32 keys) {   // main thread, voice lock held: SHAKE (HIT + REC / MUTATE) on the DRUMS page
 	static int armed = 1, over = 0; static u64 lastHit = 0, lastMut = 0, lastTouch = 0; u64 t = osGetTime();
@@ -14033,11 +14052,111 @@ static void shakeDrumTick(u32 keys) {   // main thread, voice lock held: SHAKE (
 		if (t - lastHit < 70 || gDrumBuilt != gKit) return;
 		int r = gDgSel >= 0 && gDgSel < DG_ROWS ? gDgSel : 0; float v = (gShakeD - thr) / (1 - thr + 0.001f); v = 0.35f + 0.65f * (v < 0 ? 0 : v > 1 ? 1 : v);
 		if (!gDrums) { gDrums = 1; drumsChanged(); }
-		if (gSeqPlaying && (gLiveRec || gTapRow >= 0)) { drumGridMark(); drumRecHit(r, v); }
+		if (gSeqPlaying && (gLiveRec || gTapRow >= 0)) drumRecHit(r, v);
 		else if (gCsndOK) { if (gDrumCh[0] < 0) drumPickChannels(); drumHit(DG_DRUM[r], v); csndExecCmds(false); }
 		gVisBeat = v;
 	}
 	armed = 0; lastHit = t; gLkRedraw = 1;
+}
+static void padDrumHit(int d, float v, int tune) {   // voice lock held (main thread, or the audio thread's NOTE REPEAT): a DRUM PADS hit, recorded while REC / MIC TAP is on and it plays
+	if (d < 0 || d >= NDRUM) return;
+	if (!gDrums) { gDrums = 1; gDrumWant = gKit; }
+	if (gDrumBuilt != gKit) { if (gCsndOK) gDrumWant = gKit; return; }
+	if (gSeqPlaying && (gLiveRec || gTapRow >= 0)) { gRecTune = tune; drumRecHit(d, v); gRecTune = 99; }
+	else if (gCsndOK) { if (gDrumCh[0] < 0) drumPickChannels(); gDrStepTune = tune; drumHit(d, v); gDrStepTune = 0; csndExecCmds(false); }
+	gProgDirty = 1;
+}
+static void padDrumTick(float dt) {   // main thread, voice lock held: NOTE REPEAT with the transport stopped (playing, the audio clock does it on its grid); the tempo bend
+	static float acc = 0; static const float NRM[4] = {0, 0.5f, 1, 2};
+	if (gNrDrum >= 0 && gNrRate && !gSeqPlaying) { acc += dt * gBPM / 60.0f * 4 * NRM[gNrRate]; if (acc >= 1) { acc -= 1; if (acc > 1) acc = 0; padDrumHit(gNrDrum, gNrVel, gNrTune); } }
+	else acc = 0;
+	if (!(gPads && gPadDrum) && (gStut || gPerfRnd || gVari || gNrDrum >= 0)) drumPadsUp();   // the page left with a pad still held
+	if (gVari) { int tg = gVariBase + gVari * (gVariBase * 8 / 100 > 4 ? gVariBase * 8 / 100 : 4); static float t = 0; if ((t += dt) > 0.05f) { t = 0; if (gBPM < tg) gBPM++; else if (gBPM > tg) gBPM--; } }
+}
+#define DPT_Y (TAB_H + 2)   // the DRUM PADS bar
+#define DPP_Y (DPT_Y + 20)   // the pads
+static const short DPB_X[6] = {2, 58, 122, 198, 264, 318};   // CHORDS / LEVELS / REPEAT / PERFORM / REC
+static int dpPadAt(int x, int y, int* ly, int* lh) {   // the pad under (x, y): 0-9 the kit (5 x 2), 0-15 the levels (4 x 4, the first bottom left), -1 none
+	if (y < DPP_Y) return -1; int H = 240 - DPP_Y - 2;
+	if (gPadLev) { int c = (x - 2) / 79, r = (y - DPP_Y) / (H / 4); if (c < 0 || c > 3 || r < 0 || r > 3) return -1; *ly = (y - DPP_Y) % (H / 4); *lh = H / 4; return (3 - r) * 4 + c; }
+	int c = (x - 2) / 63, r = (y - DPP_Y) / (H / 2); if (c < 0 || c > 4 || r < 0 || r > 1) return -1; *ly = (y - DPP_Y) % (H / 2); *lh = H / 2; return r * 5 + c;
+}
+static const char* PERF_NAMES[12] = {"STUT 1/4", "STUT 1/8", "STUT 1/16", "STUT 1/32", "RANDOM", "SLOW", "FAST", "MARK", "REVERT", "", "", ""};
+static void drawDrumPads(void) {
+	rectP(0, TAB_H, 320, 240 - TAB_H, TH->bg);
+	{ const char* L[5] = {"CHORDS", PLEV_NAMES[gPadLev], NR_NAMES[gNrRate], "PERFORM", "REC"}; int on[5] = {0, gPadLev != 0, gNrRate != 0, gPadPerf, gLiveRec || gPreFor >= 2};
+	  for (int b = 0; b < 5; b++) { int x = DPB_X[b], w = DPB_X[b + 1] - x - 2; rectP(x, DPT_Y, w, 18, on[b] ? (b == 4 ? TH->warn : TH->keyOn) : TH->tab); text(x + w / 2 - (int)strlen(L[b]) * 4, DPT_Y + 5, L[b], 1, RGB3(on[b] ? TH->ink : TH->tabTxt)); } }
+	int H = 240 - DPP_Y - 2;
+	if (gPadPerf) {   // 3 rows of 4; the last row: REVERT and the DJ FILTER
+		int rh = H / 3;
+		for (int k = 0; k < 9; k++) {
+			int x = 2 + (k % 4) * 79, y = DPP_Y + (k / 4) * rh, on = (k < 4 && gStut == k + 1) || (k == 4 && gPerfRnd) || (k == 5 && gVari < 0) || (k == 6 && gVari > 0);
+			const u8* bc = on ? TH->keyOn : (k == 8 && !gMarkOK) ? TH->kbBg : TH->pad; rectP(x, y, 77, rh - 2, bc); outline(x, y, 77, rh - 2, RGB3(TH->line));
+			const char* t = PERF_NAMES[k]; char b[16]; snprintf(b, sizeof(b), "%s", t); if (k == 7 && gMarkOK) snprintf(b, sizeof(b), "MARK *");
+			text(x + 38 - (int)strlen(b) * 4, y + rh / 2 - 5, b, 1, RGB3(on ? TH->ink : TH->val));
+		}
+		int x0 = 2 + 79, y = DPP_Y + 2 * rh, w = 318 - x0, cx = x0 + w / 2, px = cx + (int)(gDjFilt * (w / 2 - 6));
+		rectP(x0, y, w, rh - 2, TH->kbBg); outline(x0, y, w, rh - 2, RGB3(TH->line)); rectP(cx, y + 4, 1, rh - 10, TH->dim);
+		if (gDjFilt != 0) rectP(px < cx ? px : cx, y + rh / 2 - 3, abs(px - cx), 4, TH->val);
+		text(x0 + 6, y + 4, "LOW-PASS", 1, RGB3(TH->dim)); text(318 - 6 - 9 * 8, y + 4, "HIGH-PASS", 1, RGB3(TH->dim)); text(cx - 9 * 4, y + rh - 14, "DJ FILTER", 1, RGB3(TH->dim));
+		rectP(px - 5, y + 6, 10, rh - 14, gDjFilt != 0 ? TH->keyOn : TH->tab);
+		return;
+	}
+	if (gPadLev) {
+		for (int k = 0; k < 16; k++) {
+			int c = k % 4, r = 3 - k / 4, x = 2 + c * 79, y = DPP_Y + r * (H / 4), on = gPadHeld == k; char b[16];
+			rectP(x, y, 77, H / 4 - 2, on ? TH->keyOn : TH->pad); outline(x, y, 77, H / 4 - 2, RGB3(TH->line));
+			if (gPadLev == 1) snprintf(b, sizeof(b), "%d", (k + 1) * 127 / 16); else snprintf(b, sizeof(b), "%+d", k - 8);
+			text(x + 38 - (int)strlen(b) * 4, y + H / 8 - 4, b, 1, RGB3(on ? TH->ink : TH->val));
+			if (k == 0) { const char* n = kitPadName(gPadLevDrum); text(x + 4, y + 3, n, 1, RGB3(on ? TH->ink : TH->dim)); }
+		}
+		return;
+	}
+	for (int d = 0; d < 10; d++) {
+		int x = 2 + (d % 5) * 63, y = DPP_Y + (d / 5) * (H / 2), on = gPadHeld == d || gPadFlash[d] > 0.4f; const char* n = kitPadName(d);
+		rectP(x, y, 61, H / 2 - 2, on ? TH->keyOn : TH->pad); outline(x, y, 61, H / 2 - 2, RGB3(TH->line));
+		for (int k = 1; k < 3; k++) rectP(x + 3, y + k * (H / 2) / 3, 55, 1, TH->grid);
+		text(x + 30 - (int)strlen(n) * 4, y + H / 4 - 4, n, 1, RGB3(on ? TH->ink : TH->val));
+	}
+}
+static int drumPadsTouch(int x, int y, int press) {   // 1 = redraw (voice lock held)
+	if (y < DPP_Y) {
+		if (!press || y < DPT_Y) return 0;
+		int b = 0; while (b < 4 && x >= DPB_X[b + 1]) b++;
+		if (b == 0) { gPadDrum = 0; gPadPerf = 0; say("CHORD PADS"); }
+		else if (b == 1) { gPadLev = (gPadLev + 1) % 3; gPadPerf = 0; char m[48]; snprintf(m, sizeof(m), gPadLev == 1 ? "16 LEVELS: %s, 16 VELOCITIES" : gPadLev == 2 ? "16 LEVELS: %s, 16 TUNINGS" : "16 LEVELS OFF", kitPadName(gPadLevDrum)); say(m); }
+		else if (b == 2) { gNrRate = (gNrRate + 1) % 4; say(gNrRate ? "NOTE REPEAT: HOLD A PAD" : "NOTE REPEAT OFF"); }
+		else if (b == 3) { gPadPerf = !gPadPerf; say(gPadPerf ? "PERFORM: HOLD A PAD (THE CLOCK RUNS ON)" : "DRUM PADS"); }
+		else { liveRecToggle(); }
+		return 1;
+	}
+	if (gPadPerf) {
+		int H = 240 - DPP_Y - 2, rh = H / 3, c = (x - 2) / 79, r = (y - DPP_Y) / rh; if (r > 2) r = 2;
+		if (r == 2 && c >= 1) {   // DJ FILTER: drag (a centre detent)
+			int x0 = 81, w = 318 - x0; float v = (x - (x0 + w / 2)) / (float)(w / 2 - 6); v = v < -1 ? -1 : v > 1 ? 1 : v; if (fabsf(v) < 0.06f) v = 0;
+			if (v != gDjFilt) { gDjFilt = v; return 1; } return 0; }
+		if (!press) return 0;
+		int k = r * 4 + c; if (c < 0 || c > 3) return 0;
+		if (k < 4) { gStut = k + 1; if (!gSeqPlaying) say("STUTTER: PRESS PLAY"); }
+		else if (k == 4) gPerfRnd = 1;
+		else if (k == 5 || k == 6) { if (!gVari) gVariBase = gBPM; gVari = k == 5 ? -1 : 1; }
+		else if (k == 7) { gMarkOK = 1; drumSnapGet(gMarkBuf); say("MARKED: REVERT COMES BACK HERE"); }
+		else if (k == 8) { if (!gMarkOK) { say("MARK FIRST"); return 1; } drumGridMark(); drumSnapSet(gMarkBuf); gDrumSaveDue = 1; say("REVERTED TO THE MARK (SELECT+L UNDOES)"); }
+		gPadHeld = 100 + k; return 1;
+	}
+	if (!press) return 0;
+	int ly = 0, lh = 1, p = dpPadAt(x, y, &ly, &lh); if (p < 0) return 0;
+	int d, tune = 0; float v;
+	if (gPadLev) { d = gPadLevDrum; if (gPadLev == 1) v = (p + 1) / 16.0f; else { v = 0.85f; tune = p - 8; } }
+	else { d = p; gPadLevDrum = d; v = 0.35f + 0.65f * (1 - ly / (float)lh); }
+	gPadHeld = p; padDrumHit(d, v, tune);
+	if (gNrRate) { gNrVel = v; gNrTune = tune; gNrSync = 1; gNrDrum = d; }
+	return 1;
+}
+static void drumPadsUp(void) {   // the finger off the DRUM PADS
+	gNrDrum = -1; gPadHeld = -1;
+	if (gStut) { gStut = 0; } gPerfRnd = 0;
+	if (gVari) { gVari = 0; gBPM = gVariBase; }
 }
 static void drumTapTick(float dt) {   // main thread (inside the voice lock), 60 times a second
 	if (gDvPlay && gDrumWant < 0 && gCsndOK && gDrumBuilt == gKit) { if (gDrumCh[0] < 0) drumPickChannels(); drumHit(gDvPlay - 1, 0.85f); csndExecCmds(false); gDvPlay = 0; }   // hear the SOUND edit
@@ -15610,7 +15729,7 @@ int main(void) {
 				armed = 0; lastHit = tnow; }
 			if (gShakeD < 0.2f) armed = 1;
 		} else if (gShakeAct && !gSafeMode) shakeDrumTick(kHeld | kDown);
-		micRecTick(1.0f / 60); micPadTick(1.0f / 60); webUpTick(); if (gPanicClr > 0) { gPanicClr--; fxTailsClear(); } prerollTick(1.0f / 60); seqTapTick(1.0f / 60); tapeTick(); thruTick(); linkTick(1.0f / 60); dlTick(); upTick(); echoTick(); grainsTick(); revTypeApply(); netTabTick(); drumTapTick(1.0f / 60); micTempoTick(1.0f / 60);
+		micRecTick(1.0f / 60); micPadTick(1.0f / 60); webUpTick(); if (gPanicClr > 0) { gPanicClr--; fxTailsClear(); } prerollTick(1.0f / 60); seqTapTick(1.0f / 60); tapeTick(); thruTick(); linkTick(1.0f / 60); dlTick(); upTick(); echoTick(); grainsTick(); revTypeApply(); netTabTick(); drumTapTick(1.0f / 60); padDrumTick(1.0f / 60); micTempoTick(1.0f / 60);
 		if (midiTick()) topDirty = botDirty = 1;
 		if (gOfType) {   // OUT FILTER cutoff mod: the mod matrix and ENV 2 of the newest note
 			const SVoice* nv = newestVoice(); float m = modSum(DST_OFCUT, (SVoice*)nv);
@@ -16214,7 +16333,7 @@ int main(void) {
 				if (modViewTouch(t.px, t.py, !prevTouch, 0)) { botDirty = 1; topDirty = 1; }
 			} else if (gPads && !gGridOn) {
 				float pv = 0.8f;
-				if (padsTouch(base, t.px, t.py, !prevTouch, &pv)) { botDirty = 1; topDirty = 1; }
+				if (gPadDrum ? drumPadsTouch(t.px, t.py, !prevTouch) : padsTouch(base, t.px, t.py, !prevTouch, &pv)) { botDirty = 1; topDirty = 1; }
 			} else if (gChainOn && t.py < WORK_B && t.py >= TAB_H && !gGridOn && !gAddEdit && !gPads) {
 				gLastTX = t.px; gLastTY = t.py;
 				if (chainTouch(t.px, t.py, !prevTouch, 0)) { botDirty = 1; topDirty = 1; }
@@ -16281,7 +16400,8 @@ int main(void) {
 		if (gDrumOnB && prevTouch && !touching && gPtHold) { if (partTouch(gLastTX, gLastTY, 0, 1, page)) topDirty = botDirty = 1; }
 		else if (gDrumOnB && prevTouch && !touching && drumGridRelease()) botDirty = 1;   // let go of the grain editor: SCAN carries on from there
 		{ static int padsWas = 0; if (gPads && !padsWas && latch) { latch = 0; gLatchShow = 0; allOff(); curKey = -1; gHeldN = 0; gArpN = 0; gArpOnN = 0; topDirty = botDirty = 1; } padsWas = gPads; }   // PADS on: LATCH off (a latched chord would keep ringing under the pads)
-		if (gPads && prevTouch && !touching) { if (latch || gLiveRec || gSeqMode == 2) padsSettle(1); else gPadPend = 0; gStrumZone = -1; if (gLiveRec) liveUp(); if (!latch && gPadSel >= 0) playSet(NULL, 0, 0.8f); botDirty = 1; }   // let go of the pad
+		if (gPads && gPadDrum && prevTouch && !touching) { drumPadsUp(); botDirty = 1; }
+		else if (gPads && prevTouch && !touching) { if (latch || gLiveRec || gSeqMode == 2) padsSettle(1); else gPadPend = 0; gStrumZone = -1; if (gLiveRec) liveUp(); if (!latch && gPadSel >= 0) playSet(NULL, 0, 0.8f); botDirty = 1; }   // let go of the pad
 		padsTick(dt); if (!gAudioClock) { progTick(); chordArpTick(dt); bassTick(dt); } if (gProgDirty) { gProgDirty = 0; if (gPads) botDirty = 1; }
 		int freshPress = touching && !prevTouch;   // a new tap restrikes the key even if it's the one still held (LATCH, drum pads)
 		prevTouch = touching;
@@ -16429,7 +16549,7 @@ int main(void) {
 		memset(on, 0, sizeof(on));
 		for (int i = 0; i < NVS; i++) if (gV[i].active && !gV[i].isEcho && gV[i].stage != 4 && gV[i].note >= 0 && gV[i].note < 128) on[gV[i].note] = 1;
 		for (int i = 0; i < 2; i++) if (gOctFlash[i] > 0) { gOctFlash[i] -= 5.0f / 60; botDirty = 1; }
-		if (gVoiceMode >= 3) { static int was = 0; int any = 0; for (int d = 0; d < NDRUM; d++) if (gPadFlash[d] > 0) { gPadFlash[d] -= 6.0f / 60; any = 1; } if (any || was) botDirty = 1; was = any; }   // pad flashes fade over ~1/6 s
+		if (gVoiceMode >= 3 || (gPads && gPadDrum)) { static int was = 0; int any = 0; for (int d = 0; d < NDRUM; d++) if (gPadFlash[d] > 0) { gPadFlash[d] -= 6.0f / 60; any = 1; } if (any || was) botDirty = 1; was = any; }   // pad flashes fade over ~1/6 s
 		{ int fading = 0;   // a key let go keeps a short glow: slides leave a trail
 			for (int n = 0; n < 128; n++) { if (onPrev[n] && !on[n]) gKeyFade[n] = 1; if (on[n]) gKeyFade[n] = 0; if (gKeyFade[n] > 0) { gKeyFade[n] -= 1.0f / 60 * 3.5f; if (gKeyFade[n] < 0) gKeyFade[n] = 0; fading = 1; } }
 			if (fading) botDirty = 1; }
